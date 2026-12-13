@@ -4,10 +4,12 @@ import type { CheckUsage } from './protocol.ts';
 // A declaration for this one stream, not a registered DSH tool. Its arguments
 // are the result; no tool is executed and no tool response goes to the model.
 export const reportName = 'report_grammar_result';
+const explanation = { type: 'string', minLength: 1, maxLength: 220, description: 'One short sentence in the affected prose’s language.' };
 const editProperties = {
   original: { type: 'string', minLength: 1, maxLength: 180 },
   replacement: { type: 'string', maxLength: 220 },
   reason: { type: 'string', description: 'Short issue title in the draft language.' },
+  explanation,
   left: { type: 'string', description: 'Exact preceding context to disambiguate repeated text, otherwise empty.' },
   right: { type: 'string', description: 'Exact following context to disambiguate repeated text, otherwise empty.' },
 };
@@ -17,26 +19,31 @@ export function reportTool(): ToolSchema {
     name: reportName,
     description: 'Report the complete proofreading result once. Use an empty edits array for a correct draft.',
     parameters: {
-      type: 'object', additionalProperties: false, required: ['edits', 'rewrite'],
+      type: 'object', additionalProperties: false, required: ['edits', 'rewrite', 'feedback'],
       properties: {
         edits: { type: 'array', maxItems: 20, items: {
-          type: 'object', additionalProperties: false, required: ['original', 'replacement'], properties: editProperties,
+          type: 'object', additionalProperties: false, required: ['original', 'replacement', 'reason', 'explanation'], properties: editProperties,
         } },
         rewrite: { anyOf: [{ type: 'string', maxLength: 800 }, { type: 'null' }] },
+        feedback: { type: 'array', maxItems: 2, description: 'Only explain style changes in the rewrite, once per category.', items: {
+          type: 'object', additionalProperties: false, required: ['category', 'explanation'],
+          properties: { category: { type: 'string', enum: ['clarity', 'delivery'] }, explanation },
+        } },
       },
     },
   };
 }
 
 // DSH exposes JSON Schema for tool arguments but not a strict-mode flag.
-// Check the shape locally before resolving any text against the draft.
+// Keep accepting older reports. Optional commentary is filtered separately so
+// an unusable explanation never invalidates a good correction.
 export function validateReport(value: unknown) {
   if (!value || typeof value !== 'object' || !('edits' in value) || !Array.isArray(value.edits) || value.edits.length > 20 ||
-      !('rewrite' in value) || Object.keys(value).some(k => k !== 'edits' && k !== 'rewrite')) throw Error('report');
+      !('rewrite' in value) || Object.keys(value).some(k => k !== 'edits' && k !== 'rewrite' && k !== 'feedback')) throw Error('report');
   if (value.rewrite !== null && (typeof value.rewrite !== 'string' || value.rewrite.length > 800)) throw Error('rewrite');
   for (const edit of value.edits as unknown[]) {
     if (!edit || typeof edit !== 'object' || !('original' in edit) || !('replacement' in edit) ||
-        Object.entries(edit).some(([k, v]) => !Object.hasOwn(editProperties, k) || typeof v !== 'string')) throw Error('edit');
+        Object.entries(edit).some(([k, v]) => !Object.hasOwn(editProperties, k) || (k !== 'explanation' && typeof v !== 'string'))) throw Error('edit');
   }
 }
 

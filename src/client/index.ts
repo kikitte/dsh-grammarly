@@ -3,15 +3,16 @@ import iconUrl from '../../icon.svg';
 import { afterEdit, composer, draftIssue, editEvents, isEditGesture, rangesFor, snapshot, wordAt, type WordHit } from './editor.ts';
 import { labels, type Label } from './locale.ts';
 import { components, css } from './popup.ts';
-import { rewritePreviews } from './rewrite.ts';
+import { rewriteFeedback, rewritePreviews } from './rewrite.ts';
 import { checkKey, settingsStore } from './settings.ts';
 import { iconStatus, reviewResult } from './status.ts';
-import type { CheckUsage, Edit, ModelId, Replacement } from '../protocol.ts';
+import type { CheckUsage, Edit, ModelId, Replacement, Rewrite } from '../protocol.ts';
 import type { ComposerProps } from './web.ts';
 
 interface ReportBase { rev: number; route: string | null }
-interface Suggestions extends ReportBase { text: string; edits: Edit[]; rewrite?: Replacement; message?: 'clean'; dismissed?: boolean }
+interface Suggestions extends ReportBase { text: string; edits: Edit[]; rewrite?: Rewrite; message?: 'clean'; dismissed?: boolean }
 type Report = Suggestions | (ReportBase & { message: Label; edits?: never });
+type ReviewHit = WordHit | { index: number; fragment?: undefined };
 
 window.__ModuleLoader__.load({
   id: 'dsh-grammarly',
@@ -41,7 +42,7 @@ window.__ModuleLoader__.load({
             const root = composer(ctx, sessionId)?.editor.getRootElement();
             return { controlMounted: mounted.has(sessionId), editor: !!root?.isConnected,
               rewriteDockMounted: docks.has(sessionId), supportsRewrites: typeof state.selection?.rewrites === 'boolean',
-              rewritesEnabled: !!state.selection?.rewrites,
+              rewritesEnabled: !!state.selection?.rewrites, supportsRewriteFeedback: true,
               effortSettingLoaded: typeof state.selection?.reasoningEffort === 'string',
               supportsThinkingEffort: !!state.reasoning?.efforts.length,
               highlights: !!root?.ownerDocument.defaultView?.CSS?.highlights,
@@ -59,7 +60,7 @@ window.__ModuleLoader__.load({
           const model = config.selection;
           const route = checkKey(model);
           const [name] = useState(() => `dsh-grammar-${++counter}`);
-          const [open, setOpen] = useState<WordHit | 'settings' | null>(null);
+          const [open, setOpen] = useState<ReviewHit | 'settings' | null>(null);
           const [report, setReport] = useState<Report | null>(null);
           const [lastCheck, setLastCheck] = useState<(ModelId & { usage?: CheckUsage }) | null>(null);
           const [busy, setBusy] = useState(false);
@@ -225,6 +226,8 @@ window.__ModuleLoader__.load({
             let next: Suggestions;
             if (!apply) {
               const rewrite = current.rewrite;
+              // Declining a sentence rewrite doesn't decline its individual corrections.
+              if (edit === rewrite) { setReport({ ...current, rewrite: undefined }); return; }
               next = { ...current, edits: current.edits.filter(e => e !== edit),
                 rewrite: rewrite && edit.start < rewrite.end && edit.end > rewrite.start ? undefined : rewrite };
             } else {
@@ -251,7 +254,8 @@ window.__ModuleLoader__.load({
           useLayoutEffect(() => {
             if (!current?.edits || !current.rewrite || !model?.rewrites || config.saveFailed) return;
             const rewrite = current.rewrite;
-            return previews.show(sessionId, { rev, edit: rewrite, apply: () => resolve(rewrite, true) });
+            return previews.show(sessionId, { rev, edit: rewrite, groups: rewriteFeedback(rewrite, current.edits),
+              decide: apply => resolve(rewrite, apply) });
           }, [sessionId, current, model, rev, config.saveFailed]);
 
           function toggleSettings(e: ButtonEvent<HTMLButtonElement>) {
@@ -272,10 +276,20 @@ window.__ModuleLoader__.load({
           const settingsLabel = message ? `${t('settings')} — ${t(message)}` : t('settings');
           const usage = lastCheck && lastCheck.provider === model?.provider && lastCheck.model === model.model
             ? lastCheck.usage ?? null : undefined;
+          // Reviews opened from settings stay anchored to the A, even if the
+          // word is offscreen or the browser doesn't support highlights.
+          const count = current?.edits?.length ?? 0;
+          function review(index: number) {
+            keyboard.current = true;
+            setOpen({ index });
+          }
           const popup = open === 'settings'
-            ? h(SettingsPopup, { tools, trigger: settingsButton, close, t, keyboard: keyboard.current, state: config, store, usage })
-            : hit && edit && current?.edits && h(SuggestionPopup, { tools, close, t, keyboard: false,
-                anchor: () => ranges.current[hit.index]?.getClientRects()[hit.fragment],
+            ? h(SettingsPopup, { tools, trigger: settingsButton, close, t, keyboard: keyboard.current, state: config, store, usage,
+                review: count > 0 && button(`${t('review')} (${count})`, () => review(0)) })
+            : hit && edit && current?.edits && h(SuggestionPopup, { key: active, tools, close, t, keyboard: keyboard.current,
+                anchor: () => hit.fragment === undefined ? settingsButton.current?.getBoundingClientRect()
+                  : ranges.current[hit.index]?.getClientRects()[hit.fragment],
+                next: hit.fragment === undefined && count > 1 && button(`${t('next')} (${active + 1}/${count})`, () => review((active + 1) % count)),
                 text: current.text, edit, accept: () => resolve(edit, true), dismiss: () => resolve(edit, false) });
 
           return h(React.Fragment, null,
@@ -283,7 +297,7 @@ window.__ModuleLoader__.load({
               ::highlight(${name}-active){background-color:color-mix(in srgb,var(--dsw-alias-state-error-primary) 18%,transparent);text-decoration:underline wavy var(--dsw-alias-state-error-primary)}`),
             h('div', { className: 'dg-tools', ref: tools },
               button(settingsLabel, toggleSettings, icon, {
-                ref: settingsButton, 'aria-haspopup': 'dialog', 'aria-expanded': open === 'settings', 'aria-busy': state === 'running' })),
+                ref: settingsButton, 'aria-haspopup': 'dialog', 'aria-expanded': open === 'settings' || (!!hit && hit.fragment === undefined), 'aria-busy': state === 'running' })),
             popup && h(Portal, { onKeyDownCapture: e => {
               if (e.key !== 'Escape' || e.isComposing || e.defaultPrevented) return;
               // Let the native picker consume Escape first, not the closed select.
@@ -300,8 +314,8 @@ window.__ModuleLoader__.load({
           const preview = React.useSyncExternalStore(previews.subscribe, () => previews.get(sessionId));
           const rev = useInput(input => input.phase === 'plain' ? input.draftRev : null);
           if (!preview || preview.rev !== rev) return null;
-          return h(RewriteBanner, { edit: preview.edit, t, apply: () => {
-            if (previews.get(sessionId) === preview) preview.apply();
+          return h(RewriteBanner, { key: JSON.stringify([sessionId, rev]), edit: preview.edit, groups: preview.groups, t, decide: apply => {
+            if (previews.get(sessionId) === preview) preview.decide(apply);
           } });
         }
         const dock = 'conversation.input.dock';

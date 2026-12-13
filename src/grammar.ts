@@ -1,5 +1,5 @@
 import type { ModelCall } from './host.ts';
-import type { CheckResult, Edit, ModelId, Replacement } from './protocol.ts';
+import type { CheckResult, Edit, Feedback, ModelId, Rewrite } from './protocol.ts';
 import { system } from './prompt.ts';
 import { checkUsage, readReport, reportTool, validateReport } from './report.ts';
 
@@ -31,7 +31,25 @@ export function parseEdits(text: string, output: string): Edit[] {
   return parseResult(text, output).edits;
 }
 
-function parseResult(text: string, output: string, target?: ReturnType<typeof sentenceAt>, tool = false): { edits: Edit[]; rewrite?: Replacement } {
+function note(value: unknown) {
+  return typeof value === 'string' && value.length <= 220 && value.isWellFormed() && !unsafe.test(value) && /\p{L}/u.test(value)
+    ? value.trim() : '';
+}
+
+function styleFeedback(value: unknown) {
+  const feedback: Feedback[] = [];
+  if (!Array.isArray(value) || value.length > 2) return feedback;
+  for (const item of value as unknown[]) {
+    if (!item || typeof item !== 'object' || !('category' in item) || !('explanation' in item) || Object.keys(item).length !== 2) continue;
+    const { category } = item;
+    const explanation = note(item.explanation);
+    if ((category === 'clarity' || category === 'delivery') && explanation &&
+        !feedback.some(f => f.category === category || f.explanation === explanation)) feedback.push({ category, explanation });
+  }
+  return feedback;
+}
+
+function parseResult(text: string, output: string, target?: ReturnType<typeof sentenceAt>, tool = false): { edits: Edit[]; rewrite?: Rewrite } {
   const raw = tool ? output : output.trim().replace(/^```(?:json)?\s*([\s\S]+?)\s*```$/i, '$1');
   const parsed: unknown = JSON.parse(raw);
   if (tool) validateReport(parsed);
@@ -52,7 +70,8 @@ function parseResult(text: string, output: string, target?: ReturnType<typeof se
     if (at < 0 || at !== text.lastIndexOf(needle)) continue;
     const start = at + left.length, end = start + original.length;
     if (edits.some(other => start < other.end && end > other.start)) continue;
-    edits.push({ start, end, original, replacement, reason: reason.trim().slice(0, 220) });
+    const explanation = 'explanation' in item ? note(item.explanation) : '';
+    edits.push({ start, end, original, replacement, reason: note(reason), ...(explanation ? { explanation } : {}) });
   }
   if (list.length && !edits.length) throw Error('format');
   edits.sort((a, b) => a.start - b.start);
@@ -60,7 +79,8 @@ function parseResult(text: string, output: string, target?: ReturnType<typeof se
     const replacement = result.rewrite.trim();
     if (replacement.length <= 800 && replacement !== target.original && !unsafe.test(result.rewrite) && isProse(replacement) &&
         sentenceSegments.segment(replacement).containing(0)?.segment === replacement) {
-      return { edits, rewrite: { ...target, replacement } };
+      const feedback = styleFeedback('feedback' in result ? result.feedback : undefined);
+      return { edits, rewrite: { ...target, replacement, ...(feedback.length ? { feedback } : {}) } };
     }
   }
   return { edits };

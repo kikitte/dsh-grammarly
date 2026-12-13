@@ -34,8 +34,10 @@ Settings save automatically across sessions in the current profile. Opening sett
 
 ## Review suggestions
 
-- **Word corrections:** Click a red-underlined word or phrase to see the issue and a before-and-after comparison in context. **Accept** applies that correction. **Dismiss** skips it for this check. Closing the popup keeps the suggestion available.
-- **Sentence rewrites:** A preview above the composer highlights changed words in blue. Click it to replace only the sentence at the cursor when the check began. This clears corrections covered by the rewrite and keeps those in other sentences.
+- **Word corrections:** Click a red underline to compare the wording in context and see why the model suggests a correction. **Accept** applies it. **Dismiss** skips it for this check. Closing the popup keeps the suggestion available.
+- **Keyboard review:** Open **Grammar settings → Review corrections**. Use **Next** to cycle through issues without changing the draft, or **Escape** to return to the blue A. This also works without browser support for underlines.
+- **Sentence rewrites:** A preview above the composer highlights changed words in blue. Explanations appear directly below the rewrite. **Grammar** covers corrections in this sentence. **Clarity** explains wording changes, and **Delivery** describes how the tone might come across. These last two are suggestions, not errors.
+- **Apply or skip a rewrite:** Click the preview text or **Accept** to replace only the sentence at the cursor when the check began. This clears corrections covered by the rewrite and keeps those in other sentences. **Dismiss** hides the rewrite but keeps individual corrections available.
 - **Undo or keep typing:** Use the composer’s normal undo shortcut to revert an accepted edit. Editing the draft yourself clears the old results and starts a new typing pause.
 
 ### Grammar icon
@@ -61,7 +63,7 @@ Open **Grammar settings** after a check to see the last grammar request for this
 
 ## Privacy and limits
 
-- Every check requests corrections and a rewrite of the eligible sentence at the cursor in the **same request**, even when **Show rewrites** is off. Hiding a preview does not reduce token use. You can show it again without another check while the result is current.
+- Each check requests corrections, a rewrite of the eligible sentence at the cursor, and brief explanations in the language of the affected text in **one request**, even when **Show rewrites** is off. Hiding a preview does not reduce token use. Showing it again does not make another request.
 - Ordinary typed or pasted text can include code, URLs, and sensitive information. Provider charges and data policies may apply.
 - The request excludes chat history and attachments. The plugin masks DSH quote blocks, command and reference chips, and recognized text references with placeholders. Listing models does not send draft text.
 - Empty or reference-only drafts are skipped. Drafts are limited to 12,000 UTF-16 code units and 20 word-level corrections per check. The plugin matches quoted text locally and skips ambiguous or overlapping edits.
@@ -79,7 +81,7 @@ Each check uses the same system instructions and, where supported, the same `rep
 
 For `openai-codex`, grammar checks share a random, grammar-only session ID so Codex can reuse the prompt cache across drafts. The ID lives in memory until the host plugin reloads. It is independent of your chat session and is not sent to other providers. The first check may show no cache hit.
 
-The model reports an `edits` array and a `rewrite` string or `null`. The plugin reads the arguments as data; it does not execute a tool or send a follow-up message. It also accepts JSON text from models that ignore the tool. DSH 0.3.0-rc.1 exposes tool schemas but no provider-side strict-mode switch through this API, so the host validates results locally.
+The model reports an `edits` array with per-correction explanations, a `rewrite` string or `null`, and a `feedback` array for clarity and delivery. The client reuses the selected sentence’s correction explanations for the grammar section. The plugin reads the arguments as data; it does not execute a tool or send a follow-up message. It also accepts JSON text from models that ignore the tool. DSH 0.3.0-rc.1 exposes tool schemas but no provider-side strict-mode switch through this API, so the host validates results locally. Missing or unusable explanations do not prevent applying a valid correction.
 
 | Source | Responsibility |
 | --- | --- |

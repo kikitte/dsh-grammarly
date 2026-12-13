@@ -30,6 +30,14 @@ export interface Replacement {
 }
 export interface Edit extends Replacement {
   reason: string;
+  explanation?: string;
+}
+export interface Feedback {
+  category: 'clarity' | 'delivery';
+  explanation: string;
+}
+export interface Rewrite extends Replacement {
+  feedback?: Feedback[];
 }
 
 export interface CheckUsage {
@@ -41,7 +49,7 @@ export interface CheckUsage {
   contextWindow?: number;
 }
 export type CheckResult = { usage?: CheckUsage } & (
-  { edits: Edit[]; rewrite?: Replacement; error?: never } |
+  { edits: Edit[]; rewrite?: Rewrite; error?: never } |
   { error: 'configure' | 'failed' | 'invalid'; edits?: never });
 export interface Requests {
   settings: Record<string, never>;

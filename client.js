@@ -125,6 +125,8 @@
   var labels = {
     en: {
       suggestions: "Grammar suggestion",
+      review: "Review corrections",
+      next: "Next",
       settings: "Grammar settings",
       tokenUsage: "Token usage \xB7 Last check",
       noCheck: "Usage appears after a grammar check.",
@@ -155,6 +157,10 @@
       seconds: "s",
       rewrites: "Show rewrites",
       applyRewrite: "Apply rewrite",
+      whyRewrite: "Why this rewrite?",
+      grammar: "Grammar",
+      clarity: "Clarity",
+      delivery: "Delivery",
       missing: "Your saved model is unavailable. Choose another model.",
       noModels: "No text models available. Configure a provider in DSH, then reopen this popup.",
       loading: "Loading models\u2026",
@@ -166,7 +172,7 @@
       invalid: "The model returned no usable result. Try again or choose another model.",
       editor: "Cannot read this draft safely. Try again in the plain message composer.",
       stale: "The draft changed. Check it again.",
-      clean: "No issues found.",
+      clean: "No grammar issues found.",
       done: "No suggestions left.",
       accepted: "All suggestions accepted.",
       accept: "Accept",
@@ -175,6 +181,8 @@
     },
     zh: {
       suggestions: "\u4FEE\u6539\u5EFA\u8BAE",
+      review: "\u67E5\u770B\u4FEE\u6539\u5EFA\u8BAE",
+      next: "\u4E0B\u4E00\u6761",
       settings: "\u8BED\u6CD5\u8BBE\u7F6E",
       tokenUsage: "Token \u7528\u91CF \xB7 \u4E0A\u6B21\u68C0\u67E5",
       noCheck: "\u68C0\u67E5\u8BED\u6CD5\u540E\u663E\u793A\u7528\u91CF\u3002",
@@ -206,6 +214,10 @@
       missing: "\u5DF2\u4FDD\u5B58\u7684\u6A21\u578B\u4E0D\u53EF\u7528\uFF0C\u8BF7\u91CD\u65B0\u9009\u62E9\u3002",
       rewrites: "\u663E\u793A\u6539\u5199\u5EFA\u8BAE",
       applyRewrite: "\u5E94\u7528\u6539\u5199",
+      whyRewrite: "\u4E3A\u4EC0\u4E48\u8FD9\u6837\u6539\uFF1F",
+      grammar: "\u8BED\u6CD5",
+      clarity: "\u6E05\u6670\u5EA6",
+      delivery: "\u8BED\u6C14",
       noModels: "\u6CA1\u6709\u53EF\u7528\u7684\u6587\u672C\u6A21\u578B\u3002\u8BF7\u5148\u5728 DSH \u4E2D\u914D\u7F6E\u670D\u52A1\u5546\uFF0C\u518D\u91CD\u65B0\u6253\u5F00\u6B64\u5F39\u7A97\u3002",
       loading: "\u6B63\u5728\u52A0\u8F7D\u6A21\u578B\u2026",
       loadFailed: "\u65E0\u6CD5\u52A0\u8F7D\u6A21\u578B\uFF0C\u8BF7\u91CD\u65B0\u6253\u5F00\u8BBE\u7F6E\u4EE5\u91CD\u8BD5\u3002",
@@ -216,7 +228,7 @@
       invalid: "\u6A21\u578B\u8FD4\u56DE\u7684\u7ED3\u679C\u4E0D\u53EF\u7528\uFF0C\u8BF7\u91CD\u8BD5\u6216\u66F4\u6362\u6A21\u578B\u3002",
       editor: "\u65E0\u6CD5\u5B89\u5168\u8BFB\u53D6\u6B64\u8349\u7A3F\uFF0C\u8BF7\u5728\u666E\u901A\u6D88\u606F\u8F93\u5165\u6846\u4E2D\u91CD\u8BD5\u3002",
       stale: "\u8349\u7A3F\u5DF2\u66F4\u6539\uFF0C\u8BF7\u91CD\u65B0\u68C0\u67E5\u3002",
-      clean: "\u672A\u53D1\u73B0\u95EE\u9898\u3002",
+      clean: "\u672A\u53D1\u73B0\u8BED\u6CD5\u95EE\u9898\u3002",
       done: "\u6CA1\u6709\u5F85\u5904\u7406\u7684\u5EFA\u8BAE\u3002",
       accepted: "\u5DF2\u63A5\u53D7\u6240\u6709\u5EFA\u8BAE\u3002",
       accept: "\u63A5\u53D7",
@@ -246,6 +258,19 @@
   }
 
   // src/client/rewrite.ts
+  function rewriteFeedback(rewrite, edits) {
+    const groups = [];
+    const grammar = /* @__PURE__ */ new Set();
+    for (const edit of edits) {
+      if (edit.start >= rewrite.start && edit.end <= rewrite.end && edit.explanation) grammar.add(edit.explanation);
+    }
+    if (grammar.size) groups.push({ category: "grammar", notes: [...grammar] });
+    for (const category of ["clarity", "delivery"]) {
+      const note = rewrite.feedback?.find((item) => item.category === category)?.explanation;
+      if (note && !grammar.has(note)) groups.push({ category, notes: [note] });
+    }
+    return groups;
+  }
   function rewritePreviews() {
     const previews = /* @__PURE__ */ new Map();
     const listeners = /* @__PURE__ */ new Set();
@@ -437,22 +462,34 @@
   display:flex;justify-content:center;box-sizing:border-box;width:100%;min-width:0;
   padding-inline:var(--dsh-composer-side-clearance)
 }
-.dg-rewrite.dg-ui-button{
-  display:block;width:100%;max-width:var(--dsh-composer-card-max-width);min-width:0;
-  height:auto;padding:10px 16px;border-radius:14px;
-  font:inherit;font-size:16px;line-height:24px;text-align:start;white-space:pre-wrap;overflow-wrap:anywhere;
+.dg-rewrite-card{
+  box-sizing:border-box;width:100%;max-width:var(--dsh-composer-card-max-width);min-width:0;
+  border-radius:14px;color:var(--dsw-alias-label-primary);overflow-wrap:anywhere;
   background:color-mix(in srgb,var(--dsw-alias-state-business-primary) 5%,var(--dsw-alias-bg-layer-2));
   box-shadow:inset 0 0 0 1px var(--dsw-alias-border-l2)
 }
-.dg-rewrite .dg-sentence{display:block;max-height:72px;overflow:auto;overscroll-behavior:contain}
-.dg-rewrite:focus-visible .dg-sentence{max-height:min(336px,40dvh)}
+.dg-rewrite.dg-ui-button{
+  display:block;width:100%;height:auto;padding:10px 16px 6px;border-radius:14px 14px 0 0;
+  font:inherit;font-size:18px;line-height:28px;text-align:start;white-space:pre-wrap;overflow-wrap:anywhere
+}
+.dg-rewrite .dg-sentence{display:block;max-height:min(3lh,16dvh);overflow:auto;overscroll-behavior:contain}
+.dg-rewrite:focus-visible .dg-sentence{max-height:min(336px,30dvh)}
 .dg-rewrite strong{font-weight:600;color:color-mix(in srgb,var(--dsw-alias-state-business-primary) 78%,var(--dsw-alias-label-primary))}
-.dg-rewrite:focus-visible{outline:2px solid var(--dsw-alias-state-business-primary);outline-offset:1px}
+.dg-rewrite-card :focus-visible{outline:2px solid var(--dsw-alias-state-business-primary);outline-offset:-2px}
 @media (hover:hover){
-  .dg-rewrite:hover .dg-sentence{max-height:min(336px,40dvh)}
+  .dg-rewrite:hover .dg-sentence{max-height:min(336px,30dvh)}
   .dg-rewrite.dg-ui-button:hover:not(:disabled){background:color-mix(in srgb,var(--dsw-alias-state-business-primary) 10%,var(--dsw-alias-bg-layer-2))}
 }
 .dg-rewrite.dg-ui-button:active:not(:disabled){background:var(--dsw-alias-interactive-bg-active)}
+.dg-rewrite-actions{display:flex;align-items:center;justify-content:flex-end;flex-wrap:wrap;gap:4px;padding:2px 10px 8px}
+.dg-feedback{max-height:min(180px,22dvh);overflow:auto;overscroll-behavior:contain;margin:0 16px 6px;
+  padding-block:6px;border-top:1px solid var(--dsw-alias-border-l1);font-size:16px;line-height:24px;user-select:text}
+.dg-feedback-group+.dg-feedback-group,.dg-feedback-group div+div{margin-top:4px}
+.dg-feedback-label{font:inherit;margin-inline-end:8px}
+.dg-feedback-label::before{content:'';display:inline-block;border-radius:50%;width:7px;height:7px;vertical-align:2px;
+  margin-inline-end:6px;background:var(--dsw-alias-brand-primary)}
+.dg-feedback-grammar .dg-feedback-label::before{background:var(--dsw-alias-state-error-primary)}
+.dg-feedback-delivery .dg-feedback-label::before{background:color-mix(in hsl,var(--dsw-alias-brand-primary) 58%,var(--dsw-alias-state-error-primary))}
 
 /* Model selector root menu: 4px inset, 34px rows, a hairline and two soft shadows. */
 .dg-card{
@@ -476,7 +513,7 @@ body[data-ds-dark-theme] .dg-card{--dg-edge:var(--dsw-alias-border-l3);color-sch
 .dg-settings-popup .dg-scroll:focus-visible{outline:2px solid var(--dsw-alias-state-business-primary);outline-offset:-3px;border-radius:inherit}
 .dg-card.dg-suggestions-popup{
   width:max-content;max-width:min(480px,calc(100vw - 24px));
-  border-radius:16px;font-size:14px;line-height:22px;
+  border-radius:16px;font-size:16px;line-height:24px;
   --dg-menu-fill:var(--dsw-alias-bg-layer-2);
   --dg-teal:color-mix(in hsl,var(--dsw-alias-state-success-primary) 63%,var(--dsw-alias-state-business-primary));
   --dg-accept:color-mix(in srgb,var(--dg-teal) 54%,var(--dsw-alias-label-primary))
@@ -487,7 +524,8 @@ body[data-ds-dark-theme] .dg-card.dg-suggestions-popup{
 .dg-suggestions-popup .dg-scroll{padding:16px}
 .dg-card .dg-issue{display:flex;align-items:center;gap:10px;font-weight:650;margin-bottom:10px}
 .dg-issue svg{flex:none;color:var(--dsw-alias-state-error-primary)}
-.dg-card .dg-preview{font-size:16px;line-height:24px;white-space:pre-wrap;overflow-wrap:anywhere}
+.dg-card .dg-preview{font-size:18px;line-height:28px;white-space:pre-wrap;overflow-wrap:anywhere}
+.dg-card .dg-explanation{margin-top:8px;color:var(--dsw-alias-label-secondary)}
 .dg-preview del,.dg-preview ins{background:color-mix(in srgb,currentColor 10%,transparent);box-decoration-break:clone}
 .dg-preview del{color:color-mix(in srgb,var(--dsw-alias-state-error-primary) 77%,var(--dsw-alias-label-primary));text-decoration:line-through}
 .dg-preview ins{color:color-mix(in srgb,var(--dsw-alias-state-business-primary) 78%,var(--dsw-alias-label-primary));font-weight:600;text-decoration:none}
@@ -588,7 +626,7 @@ body[data-ds-dark-theme] .dg-card.dg-suggestions-popup{
         tabIndex: kind === "settings" ? 0 : void 0
       }, children));
     }
-    function SuggestionPopup({ text, edit, accept, dismiss, ...props }) {
+    function SuggestionPopup({ text, edit, next, accept, dismiss, ...props }) {
       const { t } = props;
       const { before, after } = suggestionContext(text, edit);
       const title = edit.reason && edit.reason.length <= 48 ? edit.reason : t("suggestions");
@@ -624,9 +662,11 @@ body[data-ds-dark-theme] .dg-card.dg-suggestions-popup{
           edit.replacement && h("ins", null, edit.replacement),
           after
         ),
+        edit.explanation && h("div", { className: "dg-explanation", dir: "auto" }, edit.explanation),
         h(
           "div",
           { className: "dg-decisions" },
+          next,
           button(t("dismiss"), dismiss),
           button(t("accept"), accept, void 0, {
             variant: "primary",
@@ -635,28 +675,55 @@ body[data-ds-dark-theme] .dg-card.dg-suggestions-popup{
         )
       );
     }
-    function RewriteBanner({ edit, apply, t }) {
+    function RewriteBanner({ edit, groups, decide, t }) {
       const parts = React.useMemo(() => rewriteParts(edit), [edit]);
+      const apply = () => decide(true);
       return h(
         "div",
         { className: "dg-rewrite-row" },
-        button(
-          `${t("applyRewrite")}: ${edit.replacement}`,
-          apply,
-          h(
-            "span",
-            { className: "dg-sentence", dir: "auto" },
-            parts.map(({ text, changed }, i) => changed ? h("strong", { key: i }, text) : text)
+        h(
+          "div",
+          { className: "dg-rewrite-card" },
+          button(
+            `${t("applyRewrite")}: ${edit.replacement}`,
+            apply,
+            h(
+              "span",
+              { className: "dg-sentence", dir: "auto" },
+              parts.map(({ text, changed }, i) => changed ? h("strong", { key: i }, text) : text)
+            ),
+            { className: "dg-rewrite", title: t("applyRewrite") }
           ),
-          { className: "dg-rewrite", title: void 0 }
+          groups.length > 0 && h(
+            "div",
+            {
+              className: "dg-feedback",
+              tabIndex: 0,
+              role: "region",
+              "aria-label": t("whyRewrite")
+            },
+            groups.map(({ category, notes }) => h(
+              "div",
+              { key: category, className: `dg-feedback-group dg-feedback-${category}` },
+              h("span", { className: "dg-feedback-label" }, t(category)),
+              h("bdi", null, notes[0]),
+              notes.slice(1).map((note) => h("div", { key: note, dir: "auto" }, note))
+            ))
+          ),
+          h(
+            "div",
+            { className: "dg-rewrite-actions" },
+            button(t("dismiss"), () => decide(false)),
+            button(t("accept"), apply, void 0, { variant: "primary" })
+          )
         )
       );
     }
-    function SettingsPopup({ tools, trigger, close, keyboard, ...settings }) {
+    function SettingsPopup({ tools, trigger, close, keyboard, review, ...settings }) {
       return h(
         Popup,
         { tools, close, keyboard, t: settings.t, kind: "settings", anchor: () => trigger.current?.getBoundingClientRect() },
-        h("div", { className: "dg-settings" }, h(Settings, settings))
+        h("div", { className: "dg-settings" }, review, h(Settings, settings))
       );
     }
     function Settings({ t, store, state, usage }) {
@@ -945,6 +1012,7 @@ body[data-ds-dark-theme] .dg-card.dg-suggestions-popup{
                 rewriteDockMounted: docks.has(sessionId),
                 supportsRewrites: typeof state.selection?.rewrites === "boolean",
                 rewritesEnabled: !!state.selection?.rewrites,
+                supportsRewriteFeedback: true,
                 effortSettingLoaded: typeof state.selection?.reasoningEffort === "string",
                 supportsThinkingEffort: !!state.reasoning?.efforts.length,
                 highlights: !!root?.ownerDocument.defaultView?.CSS?.highlights,
@@ -1153,6 +1221,10 @@ body[data-ds-dark-theme] .dg-card.dg-suggestions-popup{
               let next;
               if (!apply) {
                 const rewrite = current.rewrite;
+                if (edit2 === rewrite) {
+                  setReport({ ...current, rewrite: void 0 });
+                  return;
+                }
                 next = {
                   ...current,
                   edits: current.edits.filter((e) => e !== edit2),
@@ -1182,7 +1254,12 @@ body[data-ds-dark-theme] .dg-card.dg-suggestions-popup{
             useLayoutEffect(() => {
               if (!current?.edits || !current.rewrite || !model?.rewrites || config.saveFailed) return;
               const rewrite = current.rewrite;
-              return previews.show(sessionId, { rev, edit: rewrite, apply: () => resolve(rewrite, true) });
+              return previews.show(sessionId, {
+                rev,
+                edit: rewrite,
+                groups: rewriteFeedback(rewrite, current.edits),
+                decide: (apply) => resolve(rewrite, apply)
+              });
             }, [sessionId, current, model, rev, config.saveFailed]);
             function toggleSettings(e) {
               if (open === "settings") {
@@ -1217,12 +1294,29 @@ body[data-ds-dark-theme] .dg-card.dg-suggestions-popup{
             );
             const settingsLabel = message ? `${t("settings")} \u2014 ${t(message)}` : t("settings");
             const usage = lastCheck && lastCheck.provider === model?.provider && lastCheck.model === model.model ? lastCheck.usage ?? null : void 0;
-            const popup = open === "settings" ? h(SettingsPopup, { tools, trigger: settingsButton, close, t, keyboard: keyboard.current, state: config, store, usage }) : hit && edit && current?.edits && h(SuggestionPopup, {
+            const count = current?.edits?.length ?? 0;
+            function review(index) {
+              keyboard.current = true;
+              setOpen({ index });
+            }
+            const popup = open === "settings" ? h(SettingsPopup, {
+              tools,
+              trigger: settingsButton,
+              close,
+              t,
+              keyboard: keyboard.current,
+              state: config,
+              store,
+              usage,
+              review: count > 0 && button(`${t("review")} (${count})`, () => review(0))
+            }) : hit && edit && current?.edits && h(SuggestionPopup, {
+              key: active,
               tools,
               close,
               t,
-              keyboard: false,
-              anchor: () => ranges.current[hit.index]?.getClientRects()[hit.fragment],
+              keyboard: keyboard.current,
+              anchor: () => hit.fragment === void 0 ? settingsButton.current?.getBoundingClientRect() : ranges.current[hit.index]?.getClientRects()[hit.fragment],
+              next: hit.fragment === void 0 && count > 1 && button(`${t("next")} (${active + 1}/${count})`, () => review((active + 1) % count)),
               text: current.text,
               edit,
               accept: () => resolve(edit, true),
@@ -1239,7 +1333,7 @@ body[data-ds-dark-theme] .dg-card.dg-suggestions-popup{
                 button(settingsLabel, toggleSettings, icon, {
                   ref: settingsButton,
                   "aria-haspopup": "dialog",
-                  "aria-expanded": open === "settings",
+                  "aria-expanded": open === "settings" || !!hit && hit.fragment === void 0,
                   "aria-busy": state === "running"
                 })
               ),
@@ -1263,8 +1357,8 @@ body[data-ds-dark-theme] .dg-card.dg-suggestions-popup{
             const preview = React.useSyncExternalStore(previews.subscribe, () => previews.get(sessionId));
             const rev = useInput((input) => input.phase === "plain" ? input.draftRev : null);
             if (!preview || preview.rev !== rev) return null;
-            return h(RewriteBanner, { edit: preview.edit, t, apply: () => {
-              if (previews.get(sessionId) === preview) preview.apply();
+            return h(RewriteBanner, { key: JSON.stringify([sessionId, rev]), edit: preview.edit, groups: preview.groups, t, decide: (apply) => {
+              if (previews.get(sessionId) === preview) preview.decide(apply);
             } });
           }
           const dock = "conversation.input.dock";

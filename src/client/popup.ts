@@ -2,7 +2,7 @@ import type { ButtonHTMLAttributes, ChangeEvent, MouseEventHandler, ReactNode, R
 import { effortLabel, type Translate } from './locale.ts';
 import { delayMs, type CheckUsage, type Edit, type Model, type ModelId, type Replacement } from '../protocol.ts';
 import { suggestionContext } from './editor.ts';
-import { rewriteParts } from './rewrite.ts';
+import { rewriteParts, type rewriteFeedback } from './rewrite.ts';
 import { usageRows } from './usage.ts';
 import type { SettingsState, SettingsStore } from './settings.ts';
 import { createPrimitives, primitiveCss } from './primitives.generated.tsx';
@@ -51,22 +51,34 @@ export const css = primitiveCss + `
   display:flex;justify-content:center;box-sizing:border-box;width:100%;min-width:0;
   padding-inline:var(--dsh-composer-side-clearance)
 }
-.dg-rewrite.dg-ui-button{
-  display:block;width:100%;max-width:var(--dsh-composer-card-max-width);min-width:0;
-  height:auto;padding:10px 16px;border-radius:14px;
-  font:inherit;font-size:16px;line-height:24px;text-align:start;white-space:pre-wrap;overflow-wrap:anywhere;
+.dg-rewrite-card{
+  box-sizing:border-box;width:100%;max-width:var(--dsh-composer-card-max-width);min-width:0;
+  border-radius:14px;color:var(--dsw-alias-label-primary);overflow-wrap:anywhere;
   background:color-mix(in srgb,var(--dsw-alias-state-business-primary) 5%,var(--dsw-alias-bg-layer-2));
   box-shadow:inset 0 0 0 1px var(--dsw-alias-border-l2)
 }
-.dg-rewrite .dg-sentence{display:block;max-height:72px;overflow:auto;overscroll-behavior:contain}
-.dg-rewrite:focus-visible .dg-sentence{max-height:min(336px,40dvh)}
+.dg-rewrite.dg-ui-button{
+  display:block;width:100%;height:auto;padding:10px 16px 6px;border-radius:14px 14px 0 0;
+  font:inherit;font-size:18px;line-height:28px;text-align:start;white-space:pre-wrap;overflow-wrap:anywhere
+}
+.dg-rewrite .dg-sentence{display:block;max-height:min(3lh,16dvh);overflow:auto;overscroll-behavior:contain}
+.dg-rewrite:focus-visible .dg-sentence{max-height:min(336px,30dvh)}
 .dg-rewrite strong{font-weight:600;color:color-mix(in srgb,var(--dsw-alias-state-business-primary) 78%,var(--dsw-alias-label-primary))}
-.dg-rewrite:focus-visible{outline:2px solid var(--dsw-alias-state-business-primary);outline-offset:1px}
+.dg-rewrite-card :focus-visible{outline:2px solid var(--dsw-alias-state-business-primary);outline-offset:-2px}
 @media (hover:hover){
-  .dg-rewrite:hover .dg-sentence{max-height:min(336px,40dvh)}
+  .dg-rewrite:hover .dg-sentence{max-height:min(336px,30dvh)}
   .dg-rewrite.dg-ui-button:hover:not(:disabled){background:color-mix(in srgb,var(--dsw-alias-state-business-primary) 10%,var(--dsw-alias-bg-layer-2))}
 }
 .dg-rewrite.dg-ui-button:active:not(:disabled){background:var(--dsw-alias-interactive-bg-active)}
+.dg-rewrite-actions{display:flex;align-items:center;justify-content:flex-end;flex-wrap:wrap;gap:4px;padding:2px 10px 8px}
+.dg-feedback{max-height:min(180px,22dvh);overflow:auto;overscroll-behavior:contain;margin:0 16px 6px;
+  padding-block:6px;border-top:1px solid var(--dsw-alias-border-l1);font-size:16px;line-height:24px;user-select:text}
+.dg-feedback-group+.dg-feedback-group,.dg-feedback-group div+div{margin-top:4px}
+.dg-feedback-label{font:inherit;margin-inline-end:8px}
+.dg-feedback-label::before{content:'';display:inline-block;border-radius:50%;width:7px;height:7px;vertical-align:2px;
+  margin-inline-end:6px;background:var(--dsw-alias-brand-primary)}
+.dg-feedback-grammar .dg-feedback-label::before{background:var(--dsw-alias-state-error-primary)}
+.dg-feedback-delivery .dg-feedback-label::before{background:color-mix(in hsl,var(--dsw-alias-brand-primary) 58%,var(--dsw-alias-state-error-primary))}
 
 /* Model selector root menu: 4px inset, 34px rows, a hairline and two soft shadows. */
 .dg-card{
@@ -90,7 +102,7 @@ body[data-ds-dark-theme] .dg-card{--dg-edge:var(--dsw-alias-border-l3);color-sch
 .dg-settings-popup .dg-scroll:focus-visible{outline:2px solid var(--dsw-alias-state-business-primary);outline-offset:-3px;border-radius:inherit}
 .dg-card.dg-suggestions-popup{
   width:max-content;max-width:min(480px,calc(100vw - 24px));
-  border-radius:16px;font-size:14px;line-height:22px;
+  border-radius:16px;font-size:16px;line-height:24px;
   --dg-menu-fill:var(--dsw-alias-bg-layer-2);
   --dg-teal:color-mix(in hsl,var(--dsw-alias-state-success-primary) 63%,var(--dsw-alias-state-business-primary));
   --dg-accept:color-mix(in srgb,var(--dg-teal) 54%,var(--dsw-alias-label-primary))
@@ -101,7 +113,8 @@ body[data-ds-dark-theme] .dg-card.dg-suggestions-popup{
 .dg-suggestions-popup .dg-scroll{padding:16px}
 .dg-card .dg-issue{display:flex;align-items:center;gap:10px;font-weight:650;margin-bottom:10px}
 .dg-issue svg{flex:none;color:var(--dsw-alias-state-error-primary)}
-.dg-card .dg-preview{font-size:16px;line-height:24px;white-space:pre-wrap;overflow-wrap:anywhere}
+.dg-card .dg-preview{font-size:18px;line-height:28px;white-space:pre-wrap;overflow-wrap:anywhere}
+.dg-card .dg-explanation{margin-top:8px;color:var(--dsw-alias-label-secondary)}
 .dg-preview del,.dg-preview ins{background:color-mix(in srgb,currentColor 10%,transparent);box-decoration-break:clone}
 .dg-preview del{color:color-mix(in srgb,var(--dsw-alias-state-error-primary) 77%,var(--dsw-alias-label-primary));text-decoration:line-through}
 .dg-preview ins{color:color-mix(in srgb,var(--dsw-alias-state-business-primary) 78%,var(--dsw-alias-label-primary));font-weight:600;text-decoration:none}
@@ -187,8 +200,8 @@ export function components(React: typeof import('react')) {
         tabIndex: kind === 'settings' ? 0 : undefined }, children));
   }
 
-  function SuggestionPopup({ text, edit, accept, dismiss, ...props }: PopupProps & {
-    text: string; edit: Edit; accept(): void; dismiss(): void;
+  function SuggestionPopup({ text, edit, next, accept, dismiss, ...props }: PopupProps & {
+    text: string; edit: Edit; next: ReactNode; accept(): void; dismiss(): void;
   }) {
     const { t } = props;
     const { before, after } = suggestionContext(text, edit);
@@ -201,26 +214,41 @@ export function components(React: typeof import('react')) {
         h('bdi', null, title)),
       h('div', { className: 'dg-preview', dir: 'auto' }, before,
         h('del', null, edit.original), edit.replacement && ' ', edit.replacement && h('ins', null, edit.replacement), after),
+      edit.explanation && h('div', { className: 'dg-explanation', dir: 'auto' }, edit.explanation),
       h('div', { className: 'dg-decisions' },
+        next,
         button(t('dismiss'), dismiss),
         button(t('accept'), accept, undefined, { variant: 'primary',
           'aria-label': `${t('accept')}: ${edit.original} → ${edit.replacement || t('remove')}` })));
   }
 
-  function RewriteBanner({ edit, apply, t }: { edit: Replacement; apply(): void; t: Translate }) {
+  function RewriteBanner({ edit, groups, decide, t }: {
+    edit: Replacement; groups: ReturnType<typeof rewriteFeedback>; decide(apply: boolean): void; t: Translate;
+  }) {
     const parts = React.useMemo(() => rewriteParts(edit), [edit]);
+    const apply = () => decide(true);
     return h('div', { className: 'dg-rewrite-row' },
-      button(`${t('applyRewrite')}: ${edit.replacement}`, apply,
-        h('span', { className: 'dg-sentence', dir: 'auto' },
-          parts.map(({ text, changed }, i) => changed ? h('strong', { key: i }, text) : text)),
-        { className: 'dg-rewrite', title: undefined }));
+      h('div', { className: 'dg-rewrite-card' },
+        button(`${t('applyRewrite')}: ${edit.replacement}`, apply,
+          h('span', { className: 'dg-sentence', dir: 'auto' },
+            parts.map(({ text, changed }, i) => changed ? h('strong', { key: i }, text) : text)),
+          { className: 'dg-rewrite', title: t('applyRewrite') }),
+        groups.length > 0 && h('div', { className: 'dg-feedback', tabIndex: 0,
+          role: 'region', 'aria-label': t('whyRewrite') },
+          groups.map(({ category, notes }) => h('div', { key: category, className: `dg-feedback-group dg-feedback-${category}` },
+            h('span', { className: 'dg-feedback-label' }, t(category)), h('bdi', null, notes[0]),
+            notes.slice(1).map(note => h('div', { key: note, dir: 'auto' }, note))))),
+        h('div', { className: 'dg-rewrite-actions' },
+          button(t('dismiss'), () => decide(false)),
+          button(t('accept'), apply, undefined, { variant: 'primary' }))));
   }
 
-  function SettingsPopup({ tools, trigger, close, keyboard, ...settings }: Omit<PopupProps, 'anchor' | 'children'> & SettingsProps & {
+  function SettingsPopup({ tools, trigger, close, keyboard, review, ...settings }: Omit<PopupProps, 'anchor' | 'children'> & SettingsProps & {
     trigger: RefObject<HTMLButtonElement | null>;
+    review: ReactNode;
   }) {
     return h(Popup, { tools, close, keyboard, t: settings.t, kind: 'settings', anchor: () => trigger.current?.getBoundingClientRect() },
-      h('div', { className: 'dg-settings' }, h(Settings, settings)));
+      h('div', { className: 'dg-settings' }, review, h(Settings, settings)));
   }
 
   function Settings({ t, store, state, usage }: SettingsProps) {

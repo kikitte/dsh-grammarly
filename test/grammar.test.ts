@@ -7,7 +7,7 @@ import { afterEdit, draftIssue, editEvents, isEditGesture, project, suggestionCo
 import { checkKey, settingsStore } from '../src/client/settings.ts';
 import { iconStatus, reviewResult } from '../src/client/status.ts';
 import { usageRows } from '../src/client/usage.ts';
-import { rewriteParts, rewritePreviews } from '../src/client/rewrite.ts';
+import { rewriteFeedback, rewriteParts, rewritePreviews } from '../src/client/rewrite.ts';
 import { effortLabel, labels } from '../src/client/locale.ts';
 import type { Chunk, Handler, Llm, StreamOptions } from '../src/host.ts';
 import type { Method, Reply, Requests, Responses } from '../src/protocol.ts';
@@ -389,9 +389,10 @@ test('rewrite highlighting preserves exact text and session previews expire inde
   assert.equal(parts.map(p => p.text).join(''), edit.replacement);
   assert.deepEqual(parts.filter(p => p.changed).map(p => p.text), ["doesn't", 'fix']);
   const previews = rewritePreviews();
-  const a = previews.show('first', { rev: 1, edit, apply() {} });
-  const b = previews.show('second', { rev: 1, edit, apply() {} });
-  const newer = previews.show('first', { rev: 2, edit, apply() {} });
+  const preview = { rev: 1, edit, groups: [], decide() {} };
+  const a = previews.show('first', preview);
+  const b = previews.show('second', preview);
+  const newer = previews.show('first', { ...preview, rev: 2 });
   a();
   assert.equal(previews.get('first')?.rev, 2);
   b();
@@ -594,7 +595,7 @@ test('only the chosen model receives the draft and the reporting schema, with no
   assert.ok(!('sessionId' in options));
   assert.equal(options.model, 'proofreader');
   assert.deepEqual(options.tools?.map(tool => tool.name), ['report_grammar_result']);
-  assert.deepEqual(options.tools?.[0].parameters.required, ['edits', 'rewrite']);
+  assert.deepEqual(options.tools?.[0].parameters.required, ['edits', 'rewrite', 'feedback']);
   assert.equal(options.tools?.[0].parameters.additionalProperties, false);
   assert.deepEqual(options.messages, [{ role: 'user', content: [{ type: 'text', text: JSON.stringify({ draft: sample, sentence: null }) }] }]);
 });
@@ -622,11 +623,91 @@ test('every prompt example resolves to the quoted draft spans and the intended r
     assert.ok(result.edits, draft);
     assert.equal(result.edits.length, expected.edits.length, draft);
     for (const [index, edit] of result.edits.entries()) {
-      const { original, replacement, reason, left = '', right = '' } = expected.edits[index];
+      const { original, replacement, reason, explanation, left = '', right = '' } = expected.edits[index];
       const start = draft.indexOf(left + original + right) + left.length;
-      assert.deepEqual(edit, { original, replacement, reason, start, end: start + original.length }, draft);
+      assert.ok(explanation && reason, draft);
+      assert.deepEqual(edit, { original, replacement, reason, explanation, start, end: start + original.length }, draft);
     }
     assert.equal(result.rewrite?.replacement ?? null, expected.rewrite, draft);
+    assert.deepEqual(result.rewrite?.feedback ?? [], expected.feedback, draft);
+  }
+});
+
+test('one check explains the marked words and groups only the selected sentence’s feedback', async () => {
+  const text = 'She are ready. Obviously, he do not agree due to the fact that it costs more.';
+  const rewrite = 'He does not agree because it costs more.';
+  const edits = [
+    { original: 'are', replacement: 'is', reason: 'Agreement', explanation: '“She” takes “is”.' },
+    { original: 'do', replacement: 'does', reason: 'Agreement', explanation: '“He” takes “does”.' },
+  ];
+  const feedback = [
+    { category: 'delivery', explanation: '“Obviously” may sound dismissive.' },
+    { category: 'clarity', explanation: '“Because” states the reason more directly.' },
+  ];
+  const { store, llm, streams } = fixture();
+  llm.stream = async function* (options) {
+    streams.push(options);
+    yield report(JSON.stringify({ edits, rewrite, feedback }));
+    yield finish;
+  };
+  await store.save(enabled);
+  const result = await store.check(store.get().selection, text, signal, text.length);
+  assert.ok(result.edits && result.rewrite);
+  assert.equal(result.edits[0].explanation, edits[0].explanation);
+  assert.deepEqual(rewriteFeedback(result.rewrite, result.edits), [
+    { category: 'grammar', notes: [edits[1].explanation] },
+    { category: 'clarity', notes: [feedback[1].explanation] },
+    { category: 'delivery', notes: [feedback[0].explanation] },
+  ]);
+  const next = afterEdit({ text, edits: result.edits, rewrite: result.rewrite }, result.rewrite, 2);
+  assert.equal(next.text, 'She are ready. ' + rewrite);
+  assert.deepEqual(next.edits, [result.edits[0]]);
+  assert.equal(next.rewrite, undefined);
+  assert.equal(streams.length, 1);
+});
+
+test('JSON fallback explains a style-only rewrite without creating grammar marks', async () => {
+  const text = '我们目前正在检查。';
+  const explanation = '“正在”已经表示当前的动作，可以省去“目前”。';
+  const feedback = [{ category: 'clarity', explanation }];
+  const { store } = fixture(JSON.stringify({ edits: [], rewrite: '我们正在检查。', feedback }));
+  await store.save(enabled);
+  const result = await store.check(store.get().selection, text, signal, 0);
+  assert.ok(result.edits && result.rewrite);
+  assert.deepEqual(result.edits, []);
+  assert.deepEqual(rewriteFeedback(result.rewrite, result.edits), [{ category: 'clarity', notes: [explanation] }]);
+  assert.equal(iconStatus(false, {}, { edits: result.edits, message: 'clean' }).state, 'passed');
+});
+
+test('bad commentary never creates a mark or suppresses a valid edit or rewrite', async () => {
+  const rewrite = "He doesn't know how to fix this issue.";
+  const check = async (explanation: unknown, feedback: unknown) => {
+    const edits = [{ ...changes[0], explanation }, changes[1]];
+    const args = JSON.stringify({ edits, rewrite, feedback });
+    const result = await checkText(scripted(report(args), finish), selection, sample, signal, 0);
+    assert.ok(result.edits && result.rewrite);
+    assert.equal(result.rewrite.replacement, rewrite);
+    assert.deepEqual(result.edits, parseEdits(sample, output));
+    return rewriteFeedback(result.rewrite, result.edits);
+  };
+  for (const note of [42, {}, null, ' ', 'a'.repeat(221), 'bad\nline', 'bad\ufffc', 'bad\u202e', 'bad\ud800']) {
+    assert.deepEqual(await check(note, [{ category: 'clarity', explanation: note }]), []);
+  }
+  const valid = { category: 'delivery', explanation: 'This wording may sound abrupt.' };
+  for (const feedback of [null, 'wrong', [null], [valid, valid, valid], [{ ...valid, category: 'grammar' }], [{ ...valid, start: 1 }]]) {
+    assert.deepEqual(await check(null, feedback), []);
+  }
+  for (const duplicate of [{ ...valid, explanation: 'Another note.' }, { ...valid, category: 'clarity' }]) {
+    assert.deepEqual(await check(null, [valid, duplicate]), [{ category: 'delivery', notes: [valid.explanation] }]);
+  }
+});
+
+test('feedback is discarded without a safe and changed rewrite, while word explanations survive', async () => {
+  const edits = [{ ...changes[0], explanation: 'Use “doesn’t” with “he”.' }];
+  const feedback = [{ category: 'clarity', explanation: 'Shorter wording.' }];
+  for (const rewrite of [null, sample, 'Two. Sentences.', 'Masked\ufffc']) {
+    const llm = scripted(report(JSON.stringify({ edits, rewrite, feedback })), finish);
+    assert.deepEqual(await checkText(llm, selection, sample, signal, 0), { edits: parseEdits(sample, JSON.stringify(edits)) });
   }
 });
 
@@ -708,7 +789,7 @@ test('one report supplies both edits and rewrite even with previews hidden; the 
   await store.save(enabled);
   const result = await store.check(store.get().selection, sample, signal, sample.length);
   assert.equal(streams.length, 1);
-  assert.deepEqual(streams[0].tools?.[0].parameters.required, ['edits', 'rewrite']);
+  assert.deepEqual(streams[0].tools?.[0].parameters.required, ['edits', 'rewrite', 'feedback']);
   assert.ok(result.edits);
   assert.deepEqual(result.edits, parseEdits(sample, output));
   assert.equal(result.rewrite?.replacement, rewrite);

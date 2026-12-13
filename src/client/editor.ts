@@ -126,7 +126,8 @@ export function suggestionContext(text: string, { start, end }: Edit) {
   };
 }
 
-export function afterEdit<T extends { text: string; edits: Edit[] }>(report: T, edit: Replacement, rev: number) {
+export function afterEdit<T extends { text: string; edits: Edit[] }>(report: T, edit: Replacement, rev: number):
+    Omit<T, 'rev' | 'rewrite'> & { rev: number; rewrite: undefined } {
   const { start, end, replacement } = edit;
   const delta = replacement.length - (end - start);
   const text = report.text.slice(0, start) + replacement + report.text.slice(end);

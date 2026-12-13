@@ -1,9 +1,25 @@
-import type { Replacement } from '../protocol.ts';
+import type { Edit, Feedback, Replacement, Rewrite } from '../protocol.ts';
+
+// Reuse the word explanations, but only for corrections in this sentence.
+export function rewriteFeedback(rewrite: Rewrite, edits: Edit[]) {
+  const groups: { category: 'grammar' | Feedback['category']; notes: string[] }[] = [];
+  const grammar = new Set<string>();
+  for (const edit of edits) {
+    if (edit.start >= rewrite.start && edit.end <= rewrite.end && edit.explanation) grammar.add(edit.explanation);
+  }
+  if (grammar.size) groups.push({ category: 'grammar', notes: [...grammar] });
+  for (const category of ['clarity', 'delivery'] as const) {
+    const note = rewrite.feedback?.find(item => item.category === category)?.explanation;
+    if (note && !grammar.has(note)) groups.push({ category, notes: [note] });
+  }
+  return groups;
+}
 
 interface Preview {
   rev: number;
-  edit: Replacement;
-  apply(): void;
+  edit: Rewrite;
+  groups: ReturnType<typeof rewriteFeedback>;
+  decide(apply: boolean): void;
 }
 
 // The composer tools and the full-width dock are separate React slots. Only
