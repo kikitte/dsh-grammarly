@@ -1,0 +1,6 @@
+{
+  "meta": {
+    "title": "Grammar checker",
+    "description": "Choose a model beside Send and set how long to wait after typing. With automatic checking enabled, the selected provider checks your draft after that pause. Click underlined words to review corrections. Sending a message never triggers a check."
+  }
+}

@@ -1,0 +1,54 @@
+{
+  "name": "dsh-grammarly",
+  "version": "0.1.0",
+  "description": "Check grammar in the DSH composer using an explicitly selected model.",
+  "scripts": {
+    "sync:ui": "node scripts/sync-ui.ts",
+    "typecheck": "tsc --noEmit",
+    "build": "npm run typecheck && esbuild src/index.ts --bundle --packages=external --platform=node --format=esm --outfile=index.js && esbuild src/client/index.ts --bundle --platform=browser --format=iife --loader:.svg=dataurl --outfile=client.js",
+    "test": "node scripts/sync-ui.ts --check && node --test test/*.test.ts",
+    "prebuild": "npm run sync:ui",
+    "prepack": "npm run build"
+  },
+  "private": true,
+  "type": "module",
+  "engines": {
+    "dsh": "0.3.0-rc.1"
+  },
+  "exports": {
+    ".": "./index.js",
+    "./client": "./client.js",
+    "./locale/*.json": "./locale/*.json",
+    "./icon": "./icon.svg"
+  },
+  "files": [
+    "index.js",
+    "client.js",
+    "cordis.patch.yml",
+    "locale/*.json",
+    "icon.svg"
+  ],
+  "dsh": {
+    "bundle": {
+      "patch": "./cordis.patch.yml"
+    },
+    "client": {
+      "platform": "web",
+      "immediately": true,
+      "inject": [
+        "@deepseek-ai/dsh-client-ui-conversation"
+      ]
+    }
+  },
+  "dependencies": {
+    "@deepseek-ai/schemastery": "3.20.0"
+  },
+  "devDependencies": {
+    "@deepseek-ai/dsh-client-ui-primitives": "0.3.0-rc.1",
+    "@types/node": "24.19.5",
+    "@types/react": "19.3.3",
+    "clsx": "2.1.1",
+    "esbuild": "0.25.12",
+    "typescript": "5.9.3"
+  }
+}
