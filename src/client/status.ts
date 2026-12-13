@@ -5,10 +5,10 @@ type IconStatus = { state: 'idle' | 'running' | 'passed' | 'error'; message?: La
 
 // Keep dismissals across partial accepts so a final click cannot turn a
 // partially dismissed set of corrections into an all-accepted result.
-export function reviewResult<T extends { edits: readonly unknown[]; rewrite?: unknown; dismissed?: boolean }>(
+export function reviewResult<T extends { edits: readonly unknown[]; rewrites?: readonly unknown[]; dismissed?: boolean }>(
     next: T, applied: boolean) {
   const dismissed = !applied || next.dismissed;
-  if (next.edits.length || next.rewrite) return { ...next, dismissed };
+  if (next.edits.length || next.rewrites?.length) return { ...next, dismissed };
   return { message: dismissed ? 'done' as const : 'accepted' as const };
 }
 

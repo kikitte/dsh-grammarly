@@ -1,5 +1,5 @@
-import type { Edit, Replacement } from '../protocol.ts';
-import type { Editor, Paragraph, WebContext } from './web.ts';
+import type { Edit, Replacement, Rewrite } from '../protocol.ts';
+import type { ComposerProps, Editor, Paragraph, WebContext } from './web.ts';
 
 // The Lexical getter is the version-specific part of this integration. Never
 // fall back to rewriting the clipboard projection, which expands references.
@@ -126,13 +126,61 @@ export function suggestionContext(text: string, { start, end }: Edit) {
   };
 }
 
-export function afterEdit<T extends { text: string; edits: Edit[] }>(report: T, edit: Replacement, rev: number):
-    Omit<T, 'rev' | 'rewrite'> & { rev: number; rewrite: undefined } {
+interface Review { text: string; edits: Edit[]; rewrites?: Rewrite[]; selected?: number }
+
+// Keep the selected sentence when an unrelated correction moves it. If it
+// disappears, show its successor (or the previous one at the end of the list).
+function remaining(report: Review, { start, end }: Replacement, delta: number) {
+  const rewrites = report.rewrites ?? [];
+  const selected = report.selected ?? 0;
+  const before = rewrites.slice(0, selected).filter(r => r.end <= start || r.start >= end).length;
+  const pending = rewrites.filter(r => r.end <= start || r.start >= end).map(r => r.start < end || !delta ? r :
+    { ...r, start: r.start + delta, end: r.end + delta });
+  return { rewrites: pending, selected: Math.max(0, Math.min(before, pending.length - 1)) };
+}
+
+export function dismissSuggestion<T extends Review>(report: T, edit: Replacement) {
+  // A skipped word must not come back through Accept all. Skipping a rewrite
+  // alone, on the other hand, leaves every individual correction available.
+  return { ...report, ...remaining(report, edit, 0), edits: report.edits.filter(e => e !== edit) };
+}
+
+export function afterEdit<T extends Review>(report: T, edit: Replacement, rev: number) {
   const { start, end, replacement } = edit;
   const delta = replacement.length - (end - start);
   const text = report.text.slice(0, start) + replacement + report.text.slice(end);
   // A sentence rewrite can supersede several marks. Keep only disjoint edits.
   const edits = report.edits.filter(e => e.end <= start || e.start >= end).map(e => e.start < end ? e :
     { ...e, start: e.start + delta, end: e.end + delta });
-  return { ...report, text, rev, edits, rewrite: undefined };
+  return { ...report, text, rev, edits, ...remaining(report, edit, delta) };
+}
+
+// Use only revision-guarded single spans. A whole-draft write would destroy
+// references and paragraph structure between otherwise safe suggestions.
+export function applySuggestions<T extends Review & { rev: number }>(report: T, changes: Replacement[],
+    actions: ComposerProps['inputActions'], readText: () => string | undefined) {
+  let next = report;
+  let changed = false;
+  try {
+    const reversed = changes.toReversed();
+    let limit = report.text.length;
+    for (const { start, end, original } of reversed) {
+      if (start < 0 || end <= start || end > limit || report.text.slice(start, end) !== original || /[\n\ufffc]/.test(original)) {
+        return { error: 'stale' } as const;
+      }
+      limit = start;
+    }
+    // Work backwards so subsequent spans still refer to the checked text.
+    for (const edit of reversed) {
+      if (readText() !== next.text || !actions.insertText(edit.replacement, { start: edit.start, end: edit.end, draftRev: next.rev })) {
+        return { error: changed ? 'partial' : 'stale' } as const;
+      }
+      changed = true;
+      next = afterEdit(next, edit, actions.captureInsertion().draftRev);
+      if (readText() !== next.text) return { error: 'partial' } as const;
+    }
+    return { next };
+  } catch {
+    return { error: changed ? 'partial' : 'editor' } as const;
+  }
 }

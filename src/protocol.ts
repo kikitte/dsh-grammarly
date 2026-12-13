@@ -49,8 +49,8 @@ export interface CheckUsage {
   contextWindow?: number;
 }
 export type CheckResult = { usage?: CheckUsage } & (
-  { edits: Edit[]; rewrite?: Rewrite; error?: never } |
-  { error: 'configure' | 'failed' | 'invalid'; edits?: never });
+  { edits: Edit[]; rewrites?: Rewrite[]; error?: never } |
+  { error: 'configure' | 'failed' | 'invalid'; edits?: never; rewrites?: never });
 export interface Requests {
   settings: Record<string, never>;
   save: Preferences;

@@ -1,16 +1,18 @@
 import type { MouseEvent as ButtonEvent } from 'react';
 import iconUrl from '../../icon.svg';
-import { afterEdit, composer, draftIssue, editEvents, isEditGesture, rangesFor, snapshot, wordAt, type WordHit } from './editor.ts';
+import { applySuggestions, composer, dismissSuggestion, draftIssue, editEvents, isEditGesture, rangesFor, snapshot, wordAt, type WordHit } from './editor.ts';
 import { labels, type Label } from './locale.ts';
 import { components, css } from './popup.ts';
-import { rewriteFeedback, rewritePreviews } from './rewrite.ts';
+import { navigate, rewriteFeedback, rewriteOccurrence, rewritePreviews } from './rewrite.ts';
 import { checkKey, settingsStore } from './settings.ts';
 import { iconStatus, reviewResult } from './status.ts';
 import type { CheckUsage, Edit, ModelId, Replacement, Rewrite } from '../protocol.ts';
 import type { ComposerProps } from './web.ts';
 
 interface ReportBase { rev: number; route: string | null }
-interface Suggestions extends ReportBase { text: string; edits: Edit[]; rewrite?: Rewrite; message?: 'clean'; dismissed?: boolean }
+interface Suggestions extends ReportBase {
+  text: string; edits: Edit[]; rewrites: Rewrite[]; selected: number; message?: 'clean'; dismissed?: boolean;
+}
 type Report = Suggestions | (ReportBase & { message: Label; edits?: never });
 type ReviewHit = WordHit | { index: number; fragment?: undefined };
 
@@ -42,7 +44,7 @@ window.__ModuleLoader__.load({
             const root = composer(ctx, sessionId)?.editor.getRootElement();
             return { controlMounted: mounted.has(sessionId), editor: !!root?.isConnected,
               rewriteDockMounted: docks.has(sessionId), supportsRewrites: typeof state.selection?.rewrites === 'boolean',
-              rewritesEnabled: !!state.selection?.rewrites, supportsRewriteFeedback: true,
+              rewritesEnabled: !!state.selection?.rewrites, supportsRewriteFeedback: true, supportsMultipleRewrites: true,
               effortSettingLoaded: typeof state.selection?.reasoningEffort === 'string',
               supportsThinkingEffort: !!state.reasoning?.efforts.length,
               highlights: !!root?.ownerDocument.defaultView?.CSS?.highlights,
@@ -104,8 +106,8 @@ window.__ModuleLoader__.load({
                 notify('failed');
                 void store.refresh();
               } else if (value.error) notify(value.error);
-              else if (!value.edits.length && !value.rewrite) notify('clean');
-              else setReport({ text, rev, route, edits: value.edits, rewrite: value.rewrite,
+              else if (!value.edits.length && !value.rewrites?.length) notify('clean');
+              else setReport({ text, rev, route, edits: value.edits, rewrites: value.rewrites ?? [], selected: 0,
                 message: value.edits.length ? undefined : 'clean' });
             } catch {
               if (!signal.aborted) notify(started ? 'failed' : 'editor');
@@ -220,42 +222,40 @@ window.__ModuleLoader__.load({
             };
           }, [current, active]);
 
-          function resolve(edit: Replacement, apply: boolean) {
+          function resolve(edit: Replacement, action: 'accept' | 'dismiss' | 'all') {
             if (!current?.edits) return;
             close();
-            let next: Suggestions;
-            if (!apply) {
-              const rewrite = current.rewrite;
-              // Declining a sentence rewrite doesn't decline its individual corrections.
-              if (edit === rewrite) { setReport({ ...current, rewrite: undefined }); return; }
-              next = { ...current, edits: current.edits.filter(e => e !== edit),
-                rewrite: rewrite && edit.start < rewrite.end && edit.end > rewrite.start ? undefined : rewrite };
-            } else {
-              try {
-                const editor = getEditor();
-                if (editor.isComposing() || snapshot(editor).text !== current.text ||
-                    current.text.slice(edit.start, edit.end) !== edit.original ||
-                    !inputActions.insertText(edit.replacement, { start: edit.start, end: edit.end, draftRev: rev })) {
-                  notify('stale');
-                  composer(ctx, sessionId).notify('error', t('stale'));
-                  return;
-                }
-                next = afterEdit(current, edit, inputActions.captureInsertion().draftRev);
-                if (snapshot(editor).text !== next.text) { setReport(null); return; }
-              } catch {
-                notify('editor');
-                if (mounted.has(sessionId)) composer(ctx, sessionId).notify('error', t('editor'));
-                return;
-              }
+            if (action === 'dismiss') {
+              const next = dismissSuggestion(current, edit);
+              setReport(next.edits.length < current.edits.length ? { ...reviewResult(next, false), rev, route } : next);
+              return;
             }
-            setReport({ ...reviewResult(next, apply), rev: next.rev, route });
+            const result = applySuggestions(current, action === 'all' ? current.rewrites : [edit], inputActions, () => {
+              const editor = getEditor();
+              return editor.isComposing() ? undefined : snapshot(editor).text;
+            });
+            if (result.error) {
+              notify(result.error);
+              if (mounted.has(sessionId)) composer(ctx, sessionId).notify('error', t(result.error));
+              return;
+            }
+            const { next } = result;
+            if (!next.edits.length && !next.dismissed) next.message = 'clean';
+            setReport({ ...reviewResult(next, true), rev: next.rev, route });
           }
 
           useLayoutEffect(() => {
-            if (!current?.edits || !current.rewrite || !model?.rewrites || config.saveFailed) return;
-            const rewrite = current.rewrite;
-            return previews.show(sessionId, { rev, edit: rewrite, groups: rewriteFeedback(rewrite, current.edits),
-              decide: apply => resolve(rewrite, apply) });
+            if (!current?.edits || !model?.rewrites || config.saveFailed) return;
+            const { rewrites, selected } = current;
+            const rewrite = rewrites[selected];
+            if (!rewrite) return;
+            return previews.show(sessionId, { rev, edit: rewrite, selected, count: rewrites.length, groups: rewriteFeedback(rewrite, current.edits),
+              occurrence: rewriteOccurrence(current.text, rewrite),
+              decide(action) {
+                if (action === 'previous' || action === 'next') {
+                  setReport({ ...current, selected: navigate(selected, rewrites.length, action) });
+                } else resolve(rewrite, action);
+              } });
           }, [sessionId, current, model, rev, config.saveFailed]);
 
           function toggleSettings(e: ButtonEvent<HTMLButtonElement>) {
@@ -290,7 +290,7 @@ window.__ModuleLoader__.load({
                 anchor: () => hit.fragment === undefined ? settingsButton.current?.getBoundingClientRect()
                   : ranges.current[hit.index]?.getClientRects()[hit.fragment],
                 next: hit.fragment === undefined && count > 1 && button(`${t('next')} (${active + 1}/${count})`, () => review((active + 1) % count)),
-                text: current.text, edit, accept: () => resolve(edit, true), dismiss: () => resolve(edit, false) });
+                text: current.text, edit, accept: () => resolve(edit, 'accept'), dismiss: () => resolve(edit, 'dismiss') });
 
           return h(React.Fragment, null,
             h('style', null, css + `::highlight(${name}){text-decoration:underline wavy var(--dsw-alias-state-error-primary)}
@@ -314,8 +314,8 @@ window.__ModuleLoader__.load({
           const preview = React.useSyncExternalStore(previews.subscribe, () => previews.get(sessionId));
           const rev = useInput(input => input.phase === 'plain' ? input.draftRev : null);
           if (!preview || preview.rev !== rev) return null;
-          return h(RewriteBanner, { key: JSON.stringify([sessionId, rev]), edit: preview.edit, groups: preview.groups, t, decide: apply => {
-            if (previews.get(sessionId) === preview) preview.decide(apply);
+          return h(RewriteBanner, { ...preview, key: sessionId, t, decide: action => {
+            if (previews.get(sessionId) === preview) preview.decide(action);
           } });
         }
         const dock = 'conversation.input.dock';

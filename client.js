@@ -113,12 +113,47 @@
       after: excerpt(text.slice(end, end + 64).split(boundary)[0], false)
     };
   }
+  function remaining(report, { start, end }, delta) {
+    const rewrites = report.rewrites ?? [];
+    const selected = report.selected ?? 0;
+    const before = rewrites.slice(0, selected).filter((r2) => r2.end <= start || r2.start >= end).length;
+    const pending = rewrites.filter((r2) => r2.end <= start || r2.start >= end).map((r2) => r2.start < end || !delta ? r2 : { ...r2, start: r2.start + delta, end: r2.end + delta });
+    return { rewrites: pending, selected: Math.max(0, Math.min(before, pending.length - 1)) };
+  }
+  function dismissSuggestion(report, edit) {
+    return { ...report, ...remaining(report, edit, 0), edits: report.edits.filter((e) => e !== edit) };
+  }
   function afterEdit(report, edit, rev) {
     const { start, end, replacement } = edit;
     const delta = replacement.length - (end - start);
     const text = report.text.slice(0, start) + replacement + report.text.slice(end);
     const edits = report.edits.filter((e) => e.end <= start || e.start >= end).map((e) => e.start < end ? e : { ...e, start: e.start + delta, end: e.end + delta });
-    return { ...report, text, rev, edits, rewrite: void 0 };
+    return { ...report, text, rev, edits, ...remaining(report, edit, delta) };
+  }
+  function applySuggestions(report, changes, actions, readText) {
+    let next = report;
+    let changed = false;
+    try {
+      const reversed = changes.toReversed();
+      let limit = report.text.length;
+      for (const { start, end, original } of reversed) {
+        if (start < 0 || end <= start || end > limit || report.text.slice(start, end) !== original || /[\n\ufffc]/.test(original)) {
+          return { error: "stale" };
+        }
+        limit = start;
+      }
+      for (const edit of reversed) {
+        if (readText() !== next.text || !actions.insertText(edit.replacement, { start: edit.start, end: edit.end, draftRev: next.rev })) {
+          return { error: changed ? "partial" : "stale" };
+        }
+        changed = true;
+        next = afterEdit(next, edit, actions.captureInsertion().draftRev);
+        if (readText() !== next.text) return { error: "partial" };
+      }
+      return { next };
+    } catch {
+      return { error: changed ? "partial" : "editor" };
+    }
   }
 
   // src/client/locale.ts
@@ -157,6 +192,12 @@
       seconds: "s",
       rewrites: "Show rewrites",
       applyRewrite: "Apply rewrite",
+      occurrence: "Occurrence",
+      previous: "Previous",
+      rewrite: "Rewrite",
+      acceptAll: "Accept all",
+      acceptRewrites: "Accept all remaining rewrites",
+      partial: "Editing stopped. Some changes may already be applied. Check the draft before continuing.",
       whyRewrite: "Why this rewrite?",
       grammar: "Grammar",
       clarity: "Clarity",
@@ -214,6 +255,12 @@
       missing: "\u5DF2\u4FDD\u5B58\u7684\u6A21\u578B\u4E0D\u53EF\u7528\uFF0C\u8BF7\u91CD\u65B0\u9009\u62E9\u3002",
       rewrites: "\u663E\u793A\u6539\u5199\u5EFA\u8BAE",
       applyRewrite: "\u5E94\u7528\u6539\u5199",
+      occurrence: "\u51FA\u73B0\u4F4D\u7F6E",
+      previous: "\u4E0A\u4E00\u6761",
+      rewrite: "\u6539\u5199\u5EFA\u8BAE",
+      acceptAll: "\u5168\u90E8\u63A5\u53D7",
+      acceptRewrites: "\u63A5\u53D7\u6240\u6709\u5269\u4F59\u6539\u5199\u5EFA\u8BAE",
+      partial: "\u4FEE\u6539\u5DF2\u505C\u6B62\uFF0C\u90E8\u5206\u66F4\u6539\u53EF\u80FD\u5DF2\u751F\u6548\u3002\u8BF7\u5148\u68C0\u67E5\u8349\u7A3F\u3002",
       whyRewrite: "\u4E3A\u4EC0\u4E48\u8FD9\u6837\u6539\uFF1F",
       grammar: "\u8BED\u6CD5",
       clarity: "\u6E05\u6670\u5EA6",
@@ -270,6 +317,20 @@
       if (note && !grammar.has(note)) groups.push({ category, notes: [note] });
     }
     return groups;
+  }
+  function rewriteOccurrence(text, { original, start }) {
+    if (text.indexOf(original) === text.lastIndexOf(original)) return;
+    const sentences = new Intl.Segmenter(void 0, { granularity: "sentence" });
+    let count = 0, selected = 0;
+    for (const { segment, index } of sentences.segment(text)) {
+      if (segment.trim() !== original) continue;
+      count++;
+      if (index + segment.indexOf(original) === start) selected = count;
+    }
+    if (selected && count > 1) return `${selected}/${count}`;
+  }
+  function navigate(index, count, direction) {
+    return (index + (direction === "next" ? 1 : -1) + count) % count;
   }
   function rewritePreviews() {
     const previews = /* @__PURE__ */ new Map();
@@ -482,6 +543,11 @@
 }
 .dg-rewrite.dg-ui-button:active:not(:disabled){background:var(--dsw-alias-interactive-bg-active)}
 .dg-rewrite-actions{display:flex;align-items:center;justify-content:flex-end;flex-wrap:wrap;gap:4px;padding:2px 10px 8px}
+.dg-rewrite-nav,.dg-rewrite-decisions{display:flex;align-items:center;gap:4px;flex-wrap:wrap}
+.dg-rewrite-decisions{justify-content:flex-end}
+.dg-rewrite-nav{margin-inline-end:auto;color:var(--dsw-alias-label-secondary);font-size:14px;line-height:20px;font-variant-numeric:tabular-nums}
+.dg-occurrence{margin-inline:6px}
+.dg-rewrite-status{position:absolute;width:1px;height:1px;overflow:hidden;clip-path:inset(50%);white-space:nowrap}
 .dg-feedback{max-height:min(180px,22dvh);overflow:auto;overscroll-behavior:contain;margin:0 16px 6px;
   padding-block:6px;border-top:1px solid var(--dsw-alias-border-l1);font-size:16px;line-height:24px;user-select:text}
 .dg-feedback-group+.dg-feedback-group,.dg-feedback-group div+div{margin-top:4px}
@@ -675,28 +741,46 @@ body[data-ds-dark-theme] .dg-card.dg-suggestions-popup{
         )
       );
     }
-    function RewriteBanner({ edit, groups, decide, t }) {
+    function RewriteBanner({ edit, groups, occurrence, selected, count, decide, t }) {
       const parts = React.useMemo(() => rewriteParts(edit), [edit]);
-      const apply = () => decide(true);
+      const preview = useRef(null), refocus = useRef(false);
+      const apply = (event) => {
+        refocus.current = event.detail === 0 && count > 1;
+        decide("accept");
+      };
+      useLayoutEffect(() => {
+        if (refocus.current) preview.current?.focus({ preventScroll: true });
+        refocus.current = false;
+      }, [edit]);
+      const target = occurrence && `${t("occurrence")} ${occurrence}`;
+      const label = (action) => target ? `${action} \u2014 ${target}` : action;
+      const multiple = count > 1;
+      const progress = `${selected + 1}/${count}`;
       return h(
         "div",
         { className: "dg-rewrite-row" },
         h(
           "div",
           { className: "dg-rewrite-card" },
+          h(
+            "span",
+            { className: "dg-rewrite-status", role: "status", "aria-atomic": true },
+            `${t("rewrite")} ${progress}: ${edit.replacement}`
+          ),
           button(
-            `${t("applyRewrite")}: ${edit.replacement}`,
+            `${label(t("applyRewrite"))}: ${edit.replacement}`,
             apply,
             h(
               "span",
-              { className: "dg-sentence", dir: "auto" },
+              { key: edit.start, className: "dg-sentence", dir: "auto" },
               parts.map(({ text, changed }, i) => changed ? h("strong", { key: i }, text) : text)
             ),
-            { className: "dg-rewrite", title: t("applyRewrite") }
+            { ref: preview, className: "dg-rewrite", title: label(t("applyRewrite")) }
           ),
           groups.length > 0 && h(
             "div",
             {
+              key: edit.start,
               className: "dg-feedback",
               tabIndex: 0,
               role: "region",
@@ -713,8 +797,21 @@ body[data-ds-dark-theme] .dg-card.dg-suggestions-popup{
           h(
             "div",
             { className: "dg-rewrite-actions" },
-            button(t("dismiss"), () => decide(false)),
-            button(t("accept"), apply, void 0, { variant: "primary" })
+            (multiple || target) && h(
+              "div",
+              { className: "dg-rewrite-nav" },
+              multiple && button(t("previous"), () => decide("previous")),
+              multiple && h("span", null, progress),
+              multiple && button(t("next"), () => decide("next")),
+              target && h("span", { className: "dg-occurrence" }, target)
+            ),
+            h(
+              "div",
+              { className: "dg-rewrite-decisions" },
+              multiple && button(`${t("acceptRewrites")} (${count})`, () => decide("all"), t("acceptAll")),
+              button(t("dismiss"), () => decide("dismiss")),
+              button(label(t("accept")), apply, t("accept"), { variant: "primary" })
+            )
           )
         )
       );
@@ -962,7 +1059,7 @@ body[data-ds-dark-theme] .dg-card.dg-suggestions-popup{
   // src/client/status.ts
   function reviewResult(next, applied) {
     const dismissed = !applied || next.dismissed;
-    if (next.edits.length || next.rewrite) return { ...next, dismissed };
+    if (next.edits.length || next.rewrites?.length) return { ...next, dismissed };
     return { message: dismissed ? "done" : "accepted" };
   }
   function iconStatus(busy, config, report) {
@@ -1013,6 +1110,7 @@ body[data-ds-dark-theme] .dg-card.dg-suggestions-popup{
                 supportsRewrites: typeof state.selection?.rewrites === "boolean",
                 rewritesEnabled: !!state.selection?.rewrites,
                 supportsRewriteFeedback: true,
+                supportsMultipleRewrites: true,
                 effortSettingLoaded: typeof state.selection?.reasoningEffort === "string",
                 supportsThinkingEffort: !!state.reasoning?.efforts.length,
                 highlights: !!root?.ownerDocument.defaultView?.CSS?.highlights,
@@ -1081,13 +1179,14 @@ body[data-ds-dark-theme] .dg-card.dg-suggestions-popup{
                   notify("failed");
                   void store.refresh();
                 } else if (value.error) notify(value.error);
-                else if (!value.edits.length && !value.rewrite) notify("clean");
+                else if (!value.edits.length && !value.rewrites?.length) notify("clean");
                 else setReport({
                   text,
                   rev,
                   route,
                   edits: value.edits,
-                  rewrite: value.rewrite,
+                  rewrites: value.rewrites ?? [],
+                  selected: 0,
                   message: value.edits.length ? void 0 : "clean"
                 });
               } catch {
@@ -1215,50 +1314,44 @@ body[data-ds-dark-theme] .dg-card.dg-suggestions-popup{
                 win.CSS.highlights.delete(`${name}-active`);
               };
             }, [current, active]);
-            function resolve(edit2, apply) {
+            function resolve(edit2, action) {
               if (!current?.edits) return;
               close();
-              let next;
-              if (!apply) {
-                const rewrite = current.rewrite;
-                if (edit2 === rewrite) {
-                  setReport({ ...current, rewrite: void 0 });
-                  return;
-                }
-                next = {
-                  ...current,
-                  edits: current.edits.filter((e) => e !== edit2),
-                  rewrite: rewrite && edit2.start < rewrite.end && edit2.end > rewrite.start ? void 0 : rewrite
-                };
-              } else {
-                try {
-                  const editor = getEditor();
-                  if (editor.isComposing() || snapshot(editor).text !== current.text || current.text.slice(edit2.start, edit2.end) !== edit2.original || !inputActions.insertText(edit2.replacement, { start: edit2.start, end: edit2.end, draftRev: rev })) {
-                    notify("stale");
-                    composer(ctx, sessionId).notify("error", t("stale"));
-                    return;
-                  }
-                  next = afterEdit(current, edit2, inputActions.captureInsertion().draftRev);
-                  if (snapshot(editor).text !== next.text) {
-                    setReport(null);
-                    return;
-                  }
-                } catch {
-                  notify("editor");
-                  if (mounted.has(sessionId)) composer(ctx, sessionId).notify("error", t("editor"));
-                  return;
-                }
+              if (action === "dismiss") {
+                const next2 = dismissSuggestion(current, edit2);
+                setReport(next2.edits.length < current.edits.length ? { ...reviewResult(next2, false), rev, route } : next2);
+                return;
               }
-              setReport({ ...reviewResult(next, apply), rev: next.rev, route });
+              const result = applySuggestions(current, action === "all" ? current.rewrites : [edit2], inputActions, () => {
+                const editor = getEditor();
+                return editor.isComposing() ? void 0 : snapshot(editor).text;
+              });
+              if (result.error) {
+                notify(result.error);
+                if (mounted.has(sessionId)) composer(ctx, sessionId).notify("error", t(result.error));
+                return;
+              }
+              const { next } = result;
+              if (!next.edits.length && !next.dismissed) next.message = "clean";
+              setReport({ ...reviewResult(next, true), rev: next.rev, route });
             }
             useLayoutEffect(() => {
-              if (!current?.edits || !current.rewrite || !model?.rewrites || config.saveFailed) return;
-              const rewrite = current.rewrite;
+              if (!current?.edits || !model?.rewrites || config.saveFailed) return;
+              const { rewrites, selected } = current;
+              const rewrite = rewrites[selected];
+              if (!rewrite) return;
               return previews.show(sessionId, {
                 rev,
                 edit: rewrite,
+                selected,
+                count: rewrites.length,
                 groups: rewriteFeedback(rewrite, current.edits),
-                decide: (apply) => resolve(rewrite, apply)
+                occurrence: rewriteOccurrence(current.text, rewrite),
+                decide(action) {
+                  if (action === "previous" || action === "next") {
+                    setReport({ ...current, selected: navigate(selected, rewrites.length, action) });
+                  } else resolve(rewrite, action);
+                }
               });
             }, [sessionId, current, model, rev, config.saveFailed]);
             function toggleSettings(e) {
@@ -1319,8 +1412,8 @@ body[data-ds-dark-theme] .dg-card.dg-suggestions-popup{
               next: hit.fragment === void 0 && count > 1 && button(`${t("next")} (${active + 1}/${count})`, () => review((active + 1) % count)),
               text: current.text,
               edit,
-              accept: () => resolve(edit, true),
-              dismiss: () => resolve(edit, false)
+              accept: () => resolve(edit, "accept"),
+              dismiss: () => resolve(edit, "dismiss")
             });
             return h(
               React.Fragment,
@@ -1357,8 +1450,8 @@ body[data-ds-dark-theme] .dg-card.dg-suggestions-popup{
             const preview = React.useSyncExternalStore(previews.subscribe, () => previews.get(sessionId));
             const rev = useInput((input) => input.phase === "plain" ? input.draftRev : null);
             if (!preview || preview.rev !== rev) return null;
-            return h(RewriteBanner, { key: JSON.stringify([sessionId, rev]), edit: preview.edit, groups: preview.groups, t, decide: (apply) => {
-              if (previews.get(sessionId) === preview) preview.decide(apply);
+            return h(RewriteBanner, { ...preview, key: sessionId, t, decide: (action) => {
+              if (previews.get(sessionId) === preview) preview.decide(action);
             } });
           }
           const dock = "conversation.input.dock";

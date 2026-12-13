@@ -3,11 +3,11 @@ import assert from 'node:assert/strict';
 import { apply, Config, inject } from '../src/index.ts';
 import { parseEdits, checkText, sentenceAt } from '../src/grammar.ts';
 import { system } from '../src/prompt.ts';
-import { afterEdit, draftIssue, editEvents, isEditGesture, project, suggestionContext, wordAt } from '../src/client/editor.ts';
+import { afterEdit, applySuggestions, dismissSuggestion, draftIssue, editEvents, isEditGesture, project, suggestionContext, wordAt } from '../src/client/editor.ts';
 import { checkKey, settingsStore } from '../src/client/settings.ts';
 import { iconStatus, reviewResult } from '../src/client/status.ts';
 import { usageRows } from '../src/client/usage.ts';
-import { rewriteFeedback, rewriteParts, rewritePreviews } from '../src/client/rewrite.ts';
+import { navigate, rewriteFeedback, rewriteOccurrence, rewriteParts, rewritePreviews } from '../src/client/rewrite.ts';
 import { effortLabel, labels } from '../src/client/locale.ts';
 import type { Chunk, Handler, Llm, StreamOptions } from '../src/host.ts';
 import type { Method, Reply, Requests, Responses } from '../src/protocol.ts';
@@ -57,12 +57,12 @@ test('applying the first suggestion shifts the next, retaining all unrelated tex
 test('accepting a rewrite passes when it clears the draft, not while other issues remain', () => {
   const rewrite = { start: 0, end: sample.length, original: sample, replacement: 'He is unsure how to fix this issue.' };
   for (const edits of [[], parseEdits(sample, output)]) {
-    const next = afterEdit({ text: sample, edits, rewrite }, rewrite, 2);
+    const next = afterEdit({ text: sample, edits, rewrites: [rewrite] }, rewrite, 2);
     assert.deepEqual(iconStatus(false, {}, reviewResult(next, true)), { state: 'passed', message: 'accepted' });
   }
   const text = sample + ' Teh end.';
   const edits = parseEdits(text, JSON.stringify([...changes, { original: 'Teh', replacement: 'The' }]));
-  const next = afterEdit({ text, edits, rewrite }, rewrite, 2);
+  const next = afterEdit({ text, edits, rewrites: [rewrite] }, rewrite, 2);
   assert.equal(iconStatus(false, {}, reviewResult(next, true)).state, 'error');
 });
 
@@ -103,6 +103,52 @@ test('ambiguous and overlapping edits never target an arbitrary occurrence', () 
     { original: "He don't", replacement: "He doesn't" }]));
   assert.equal(edits.length, 1);
   assert.equal(edits[0].start, text.lastIndexOf("don't"));
+});
+
+test('identical paragraphs get independent corrections and independently selectable rewrites', async () => {
+  const text = [sample, sample, sample].join('\n\n');
+  const rewrite = "He doesn't know how to fix this issue.";
+  const edits = [{ ...changes[0], explanation: 'Use the singular verb.' },
+    { ...changes[1], explanation: 'Use the base form after to.' }];
+  const args = JSON.stringify({ edits, rewrites: [{ original: sample, replacement: rewrite, feedback: [] }] });
+  const middle = sample.length + 2;
+  const result = await checkText(scripted(report(args), finish), selection, text, signal, middle + 4);
+  assert.ok(result.edits && result.rewrites);
+  assert.deepEqual(result.edits.map(e => e.start), [0, middle, 2 * middle].flatMap(offset => [offset + 3, offset + 21]));
+  assert.deepEqual(result.rewrites.map(r => r.start), [0, middle, 2 * middle]);
+  const target = result.rewrites[1];
+  assert.equal(rewriteOccurrence(text, target), '2/3');
+  assert.equal(rewriteOccurrence(text, result.rewrites[2]), '3/3');
+  assert.equal(rewriteOccurrence(`Earlier: ${sample}\n${sample}`, { ...target, start: sample.length + 10 }), undefined);
+  assert.deepEqual(rewriteFeedback(target, result.edits), [{ category: 'grammar', notes: edits.map(e => e.explanation) }]);
+  const next = afterEdit({ text, edits: result.edits, rewrites: result.rewrites, selected: 1 }, target, 2);
+  assert.equal(next.selected, 1);
+  assert.equal(next.rewrites.length, 2);
+  assert.equal(next.rewrites[1].start, next.text.lastIndexOf(sample));
+  assert.equal(next.text, [sample, rewrite, sample].join('\n\n'));
+  assert.equal(next.edits.length, 4);
+  const last = afterEdit(next, next.edits[2], 3);
+  assert.equal(last.rewrites.length, 1);
+  assert.equal(last.selected, 0);
+  assert.equal(last.text, [sample, rewrite, sample.replace("don't", "doesn't")].join('\n\n'));
+  for (const edit of last.edits) assert.equal(last.text.slice(edit.start, edit.end), edit.original);
+});
+
+test('repeat matching respects exact context, code fences, duplicate reports and ambiguity', () => {
+  const text = `I don't.\n\n${sample}\n\n\`\`\`txt\n${sample}\n\`\`\`\n\n${sample}`;
+  const edit = { ...changes[0], left: 'He ' };
+  assert.deepEqual(parseEdits(text, JSON.stringify([edit, edit])).map(e => e.start),
+    [text.indexOf(sample) + 3, text.lastIndexOf(sample) + 3]);
+  for (const ambiguous of [text, `${sample}\nShe don't.`, "He don't. He don't.\nHe don't. He don't."]) {
+    assert.throws(() => parseEdits(ambiguous, JSON.stringify([changes[0]])));
+  }
+});
+
+test('expanded corrections stay capped in reading order and check ambiguity beyond the cap', () => {
+  const text = Array(25).fill(sample).join('\n');
+  const edits = parseEdits(text, output);
+  assert.deepEqual(edits.map(e => e.original), Array(10).fill(["don't", 'fixing']).flat());
+  assert.throws(() => parseEdits(text + "\nI don't.", JSON.stringify([changes[0]])));
 });
 
 test('bad responses, unsafe spans and no-ops are not reported as clean', () => {
@@ -297,7 +343,7 @@ test('thinking effort labels localize known choices without hiding custom levels
 test('rewrite visibility persists without changing the check, its result or its cache prefix', async () => {
   assert.equal(Config({}).rewrites.get(), true);
   const rewrite = "He doesn't know how to fix this issue.";
-  const { store, streams, config } = fixture(JSON.stringify({ edits: changes, rewrite }));
+  const { store, streams, config } = fixture(JSON.stringify({ edits: changes, rewrites: [{ original: sample, replacement: rewrite }] }));
   await store.refresh();
   store.update({ model: store.get().models[0], automatic: true });
   await store.pendingSave();
@@ -306,8 +352,8 @@ test('rewrite visibility persists without changing the check, its result or its 
   assert.equal(streams.length, 1);
   assert.ok(result.edits);
   assert.equal(result.edits.length, 2);
-  assert.deepEqual(result.rewrite, { original: sample, replacement: rewrite, start: 0, end: sample.length });
-  assert.deepEqual(JSON.parse(streams[0].messages[0].content[0].text), { draft: sample, sentence: sample });
+  assert.deepEqual(result.rewrites, [{ original: sample, replacement: rewrite, start: 0, end: sample.length }]);
+  assert.deepEqual(JSON.parse(streams[0].messages[0].content[0].text), { draft: sample });
   store.update({ rewrites: false });
   await store.pendingSave();
   await store.refresh();
@@ -334,13 +380,12 @@ test('draft-first JSON preserves the prefix across appends, cursor moves and ine
   await store.save(enabled);
   const draft = 'First sentence. Second sentence.';
   const longer = draft + '\nUse `code`.';
-  for (const [text, caret, sentence] of [[draft, 1, 'First sentence.'], [draft, draft.length, 'Second sentence.'],
-    [longer, longer.length, null], [longer, undefined, null]] as const) {
+  for (const [text, caret] of [[draft, 1], [draft, draft.length], [longer, longer.length], [longer, undefined]] as const) {
     await store.check(store.get().selection, text, signal, caret);
     const options = streams.at(-1)!;
     assert.equal(options.system, streams[0].system);
     assert.equal(JSON.stringify(options.tools), JSON.stringify(streams[0].tools));
-    assert.equal(options.messages[0].content[0].text, JSON.stringify({ draft: text, sentence }));
+    assert.equal(options.messages[0].content[0].text, JSON.stringify({ draft: text }));
   }
   assert.equal(streams.length, 4);
 });
@@ -359,28 +404,151 @@ test('sentence target uses the caret, not the first match, and avoids masked con
 test('a rewrite alone can appear; applying it drops covered marks and keeps other sentences', async () => {
   const replacement = 'He is unsure how to fix this issue.';
   const text = 'Bad start. ' + sample + ' Teh end.';
-  const { store } = fixture(JSON.stringify({ edits: [], rewrite: replacement }));
+  const { store } = fixture(JSON.stringify({ edits: [], rewrites: [{ original: sample, replacement }] }));
   await store.save({ ...enabled, rewrites: true });
   const result = await store.check(store.get().selection, text, signal, text.indexOf('fixing'));
-  assert.ok(result.edits && result.rewrite);
+  assert.ok(result.edits && result.rewrites);
   assert.equal(result.edits.length, 0);
   const edits = parseEdits(text, JSON.stringify([{ original: 'Bad', replacement: 'Good' }, ...changes,
     { original: 'Teh', replacement: 'The' }]));
-  const next = afterEdit({ text, edits }, result.rewrite, 2);
+  const next = afterEdit({ text, edits, rewrites: result.rewrites }, result.rewrites[0], 2);
   assert.equal(next.text, 'Bad start. ' + replacement + ' Teh end.');
   assert.deepEqual(next.edits.map(e => e.original), ['Bad', 'Teh']);
   assert.equal(next.edits[1].start, next.text.indexOf('Teh'));
-  assert.equal(next.rewrite, undefined);
+  assert.deepEqual(next.rewrites, []);
+});
+
+test('legacy reports can only target a single eligible sentence spanning the draft', async () => {
+  const replacement = "He doesn't know how to fix this issue.";
+  const { store } = fixture(JSON.stringify({ edits: changes, rewrite: replacement }));
+  await store.save(enabled);
+  const check = (text: string) => store.check(store.get().selection, text, signal, text.length);
+  assert.equal((await check(sample)).rewrites?.[0].replacement, replacement);
+  assert.equal((await check(`${sample} Another sentence.`)).rewrites, undefined);
+  assert.equal((await check(`\ufffc\n${sample}`)).rewrites, undefined);
 });
 
 test('invalid or unchanged rewrites do not suppress valid word corrections', async () => {
   for (const rewrite of [null, sample, ' ', 123, 'Extra. Sentence.', 'Line\nbreak', 'Changed\ufffc', 'x'.repeat(801), '\ud800', 'https://example.com']) {
-    const { store } = fixture(JSON.stringify({ edits: changes, rewrite }));
+    const { store } = fixture(JSON.stringify({ edits: changes, rewrites: [{ original: sample, replacement: rewrite }] }));
     await store.save({ ...enabled, rewrites: true });
     const result = await store.check(store.get().selection, sample, signal, sample.length);
     assert.equal(result.edits?.length, 2);
-    assert.ok(!('rewrite' in result));
+    assert.ok(!('rewrites' in result));
   }
+});
+
+// Model the public revision-guarded input actions, not the Lexical editor or DOM.
+function documentActions(text: string, failAt = -1) {
+  let rev = 1;
+  const writes: number[] = [];
+  return {
+    writes, read: () => text,
+    captureInsertion: () => ({ draftRev: rev, start: 0, end: 0 }),
+    insertText(value: string, span: { draftRev: number; start: number; end: number }) {
+      if (span.draftRev !== rev || writes.length === failAt) return false;
+      writes.push(span.start);
+      text = text.slice(0, span.start) + value + text.slice(span.end);
+      rev++;
+      return true;
+    },
+  };
+}
+
+test('one request yields five independent previews in reading order with scoped feedback and bulk acceptance', async () => {
+  const originals = ['The play is about love.', 'Marriage is diffficult.', 'This is a story of conflict.',
+    'Obviously, expectations differ.', 'Hermia seeks automony.'];
+  const replacements = ['The play explores love.', 'Marriage is difficult.', 'The story depicts conflict.',
+    'Expectations differ.', 'Hermia seeks autonomy.'];
+  const paragraphs = (s: string[]) => `${s[0]} ${s[1]}\n\n${s.slice(2).join(' ')}`;
+  const text = paragraphs(originals);
+  const edits = [{ original: 'diffficult', replacement: 'difficult', explanation: 'Use two f’s.' },
+    { original: 'automony', replacement: 'autonomy', explanation: 'The n comes before the m.' }];
+  const rewrites = originals.map((original, i) => ({ original, replacement: replacements[i],
+    feedback: i === 3 ? [{ category: 'delivery', explanation: 'Avoid assuming agreement.' }] :
+      i % 2 === 0 && i < 4 ? [{ category: 'clarity', explanation: 'Use a more specific verb.' }] : [] }));
+  const { store, streams, llm } = fixture();
+  llm.stream = async function* (options) {
+    streams.push(options);
+    yield report(JSON.stringify({ edits, rewrites: rewrites.toReversed() }));
+    yield finish;
+  };
+  await store.save({ ...enabled, rewrites: true });
+  const result = await store.check(store.get().selection, text, signal, text.length);
+  assert.ok(result.edits && result.rewrites);
+  assert.deepEqual(result.rewrites.map(r => r.original), originals);
+  assert.deepEqual(result.rewrites.map(r => rewriteFeedback(r, result.edits!).map(g => g.category)),
+    [['clarity'], ['grammar'], ['clarity'], ['delivery'], ['grammar']]);
+  assert.equal(navigate(0, 5, 'previous'), 4);
+  assert.equal(navigate(4, 5, 'next'), 0);
+  const review = { text, edits: result.edits, rewrites: result.rewrites, rev: 1, selected: navigate(0, 5, 'next') };
+  const doc = documentActions(text);
+  const first = applySuggestions(review, [review.rewrites[review.selected]], doc, doc.read);
+  assert.ok(first.next);
+  assert.equal(first.next.rewrites[first.next.selected].original, originals[2]);
+  assert.equal(first.next.edits.length, 1);
+  const skipped = dismissSuggestion(first.next, first.next.rewrites[first.next.selected]);
+  assert.equal(skipped.rewrites[skipped.selected].original, originals[3]);
+  const all = applySuggestions(skipped, skipped.rewrites, doc, doc.read);
+  assert.ok(all.next);
+  assert.equal(doc.read(), paragraphs(replacements.with(2, originals[2])));
+  assert.deepEqual(all.next.rewrites, []);
+  assert.deepEqual(all.next.edits, []);
+  assert.equal(all.next.rev, 5);
+  assert.equal(streams.length, 1);
+});
+
+test('Accept all preserves masked references, dismissed words and unrelated corrections', async () => {
+  const text = `First part.\n\n\ufffc\n\n${sample} Last part.`;
+  const rewrites = [{ original: 'First part.', replacement: 'Opening section.' },
+    { original: sample, replacement: "He doesn't know how to fix this issue." },
+    { original: 'Last part.', replacement: 'Conclusion.' }];
+  const { store } = fixture(JSON.stringify({ edits: changes, rewrites }));
+  await store.save(enabled);
+  const result = await store.check(store.get().selection, text, signal);
+  assert.ok(result.rewrites && result.edits);
+  const review = { text, edits: result.edits, rewrites: result.rewrites, rev: 1, selected: 2 };
+  const skipped = dismissSuggestion(review, review.edits[0]);
+  assert.equal(skipped.selected, 1);
+  assert.equal(skipped.rewrites.length, 2);
+  const doc = documentActions(text);
+  const all = applySuggestions(skipped, skipped.rewrites, doc, doc.read);
+  assert.ok(all.next);
+  assert.deepEqual(doc.writes, [text.indexOf('Last'), 0]);
+  assert.equal(doc.read(), `Opening section.\n\n\ufffc\n\n${sample} Conclusion.`);
+  assert.equal(all.next.edits[0].start, doc.read().indexOf('fixing'));
+  const dismissed = dismissSuggestion(review, review.rewrites[1]);
+  assert.deepEqual(dismissed.edits, review.edits);
+  const word = afterEdit(review, review.edits[0], 2);
+  assert.equal(word.rewrites[word.selected].start, word.text.indexOf('Last'));
+});
+
+test('batch acceptance preflights every span, rejects stale revisions and stops on a refused write', () => {
+  const text = 'One. Two.';
+  const rewrites = [{ original: 'One.', start: 0, end: 4, replacement: 'First.' },
+    { original: 'Two.', start: 5, end: 9, replacement: 'Second.' }];
+  const review = { text, edits: [], rewrites, rev: 1 };
+  const doc = documentActions(text, 1);
+  assert.equal(applySuggestions(review, rewrites, doc, () => 'New text.').error, 'stale');
+  assert.equal(applySuggestions({ ...review, rev: 0 }, rewrites, doc, doc.read).error, 'stale');
+  assert.equal(applySuggestions(review, [{ ...rewrites[0], original: 'Old.' }, rewrites[1]], doc, doc.read).error, 'stale');
+  assert.equal(applySuggestions(review, [rewrites[1], rewrites[1]], doc, doc.read).error, 'stale');
+  assert.deepEqual(doc.writes, []);
+  assert.equal(applySuggestions(review, rewrites, doc, doc.read).error, 'partial');
+  assert.equal(doc.read(), 'One. Second.');
+});
+
+test('only exact eligible sentences survive conflicts, unsafe siblings and fabricated offsets', async () => {
+  const text = 'Keep this. Another sentence.\n\n```txt\nHidden words.\n```\n~~~\nHidden too.\n~~~\n\ufffc Masked.\nSee https://example.org\nLast sentence.';
+  const safe = { original: 'Last sentence.', replacement: 'Final sentence.' };
+  const rewrites = ['Keep this.', 'Another', 'Hidden words.', 'Hidden too.', 'Masked.', 'See https://example.org', 'Absent.']
+    .map(original => ({ original, replacement: 'New words.' }));
+  const args = JSON.stringify({ edits: [], rewrites: [...rewrites, safe, safe,
+    { original: 'Keep this.', replacement: 'Alternative.' },
+    { original: 'Another sentence.', replacement: 'New.', start: 11 },
+    { original: 'Another sentence.', replacement: 'Bad. Split.' }, null] });
+  const result = await checkText(scripted(report(args), finish), selection, text, signal);
+  assert.deepEqual(result.rewrites, [{ ...safe, start: text.indexOf('Last'), end: text.length }]);
 });
 
 test('rewrite highlighting preserves exact text and session previews expire independently', () => {
@@ -389,7 +557,7 @@ test('rewrite highlighting preserves exact text and session previews expire inde
   assert.equal(parts.map(p => p.text).join(''), edit.replacement);
   assert.deepEqual(parts.filter(p => p.changed).map(p => p.text), ["doesn't", 'fix']);
   const previews = rewritePreviews();
-  const preview = { rev: 1, edit, groups: [], decide() {} };
+  const preview = { rev: 1, edit, groups: [], selected: 0, count: 1, decide() {} };
   const a = previews.show('first', preview);
   const b = previews.show('second', preview);
   const newer = previews.show('first', { ...preview, rev: 2 });
@@ -564,7 +732,7 @@ test('Codex reuses a private grammar ID across drafts but never across plugin ac
   await store.check(store.get().selection, next, signal, next.length);
   assert.equal(streams[1].sessionId, id);
   assert.deepEqual(streams[1].messages, [{ role: 'user', content: [
-    { type: 'text', text: JSON.stringify({ draft: next, sentence: next }) },
+    { type: 'text', text: JSON.stringify({ draft: next }) },
   ] }]);
   assert.ok(!streams[1].system.includes(id));
   const other = fixture('[]', provider);
@@ -595,13 +763,13 @@ test('only the chosen model receives the draft and the reporting schema, with no
   assert.ok(!('sessionId' in options));
   assert.equal(options.model, 'proofreader');
   assert.deepEqual(options.tools?.map(tool => tool.name), ['report_grammar_result']);
-  assert.deepEqual(options.tools?.[0].parameters.required, ['edits', 'rewrite', 'feedback']);
+  assert.deepEqual(options.tools?.[0].parameters.required, ['edits', 'rewrites']);
   assert.equal(options.tools?.[0].parameters.additionalProperties, false);
-  assert.deepEqual(options.messages, [{ role: 'user', content: [{ type: 'text', text: JSON.stringify({ draft: sample, sentence: null }) }] }]);
+  assert.deepEqual(options.messages, [{ role: 'user', content: [{ type: 'text', text: JSON.stringify({ draft: sample }) }] }]);
 });
 
 const reportName = 'report_grammar_result';
-const cleanReport = '{"edits":[],"rewrite":null}';
+const cleanReport = '{"edits":[],"rewrites":[]}';
 const finish: Chunk = { type: 'finish', reason: { kind: 'tool-calls' } };
 function report(args: string, name = reportName, index = 1): Chunk {
   return { type: 'block-end', index, block: { type: 'tool-call', id: 'call', name, arguments: args } };
@@ -615,21 +783,30 @@ test('every prompt example resolves to the quoted draft spans and the intended r
   assert.ok(examples.length > 0);
   assert.equal(examples.length, system.match(/^Input:/gm)?.length);
   for (const [, input, args] of examples) {
-    const { draft, sentence }: { draft: string; sentence: string | null } = JSON.parse(input);
+    const { draft }: { draft: string } = JSON.parse(input);
     const expected = JSON.parse(args);
-    const caret = sentence === null ? draft.length : draft.indexOf(sentence);
-    assert.equal(sentenceAt(draft, caret)?.original ?? null, sentence, draft);
-    const result = await checkText(scripted(report(args), finish), selection, draft, signal, caret);
+    assert.deepEqual(JSON.parse(input), { draft });
+    const result = await checkText(scripted(report(args), finish), selection, draft, signal);
     assert.ok(result.edits, draft);
-    assert.equal(result.edits.length, expected.edits.length, draft);
-    for (const [index, edit] of result.edits.entries()) {
-      const { original, replacement, reason, explanation, left = '', right = '' } = expected.edits[index];
-      const start = draft.indexOf(left + original + right) + left.length;
+    const matches = [];
+    for (const { original, replacement, reason, explanation, left = '', right = '' } of expected.edits) {
+      const quote = left + original + right;
+      assert.ok(draft.includes(quote), draft);
       assert.ok(explanation && reason, draft);
-      assert.deepEqual(edit, { original, replacement, reason, explanation, start, end: start + original.length }, draft);
+      for (let at = draft.indexOf(quote); at >= 0; at = draft.indexOf(quote, at + 1)) {
+        const start = at + left.length;
+        matches.push({ original, replacement, reason, explanation, start, end: start + original.length });
+      }
     }
-    assert.equal(result.rewrite?.replacement ?? null, expected.rewrite, draft);
-    assert.deepEqual(result.rewrite?.feedback ?? [], expected.feedback, draft);
+    assert.deepEqual(result.edits, matches.sort((a, b) => a.start - b.start), draft);
+    const rewrites = [];
+    for (const { original, replacement, feedback } of expected.rewrites) {
+      assert.ok(original && draft.includes(original), draft);
+      for (let start = draft.indexOf(original); start >= 0; start = draft.indexOf(original, start + 1)) {
+        rewrites.push({ original, replacement, start, end: start + original.length, ...(feedback.length ? { feedback } : {}) });
+      }
+    }
+    assert.deepEqual(result.rewrites ?? [], rewrites.sort((a, b) => a.start - b.start), draft);
   }
 });
 
@@ -647,22 +824,22 @@ test('one check explains the marked words and groups only the selected sentence�
   const { store, llm, streams } = fixture();
   llm.stream = async function* (options) {
     streams.push(options);
-    yield report(JSON.stringify({ edits, rewrite, feedback }));
+    yield report(JSON.stringify({ edits, rewrites: [{ original: text.slice(15), replacement: rewrite, feedback }] }));
     yield finish;
   };
   await store.save(enabled);
   const result = await store.check(store.get().selection, text, signal, text.length);
-  assert.ok(result.edits && result.rewrite);
+  assert.ok(result.edits && result.rewrites);
   assert.equal(result.edits[0].explanation, edits[0].explanation);
-  assert.deepEqual(rewriteFeedback(result.rewrite, result.edits), [
+  assert.deepEqual(rewriteFeedback(result.rewrites[0], result.edits), [
     { category: 'grammar', notes: [edits[1].explanation] },
     { category: 'clarity', notes: [feedback[1].explanation] },
     { category: 'delivery', notes: [feedback[0].explanation] },
   ]);
-  const next = afterEdit({ text, edits: result.edits, rewrite: result.rewrite }, result.rewrite, 2);
+  const next = afterEdit({ text, edits: result.edits, rewrites: result.rewrites }, result.rewrites[0], 2);
   assert.equal(next.text, 'She are ready. ' + rewrite);
   assert.deepEqual(next.edits, [result.edits[0]]);
-  assert.equal(next.rewrite, undefined);
+  assert.deepEqual(next.rewrites, []);
   assert.equal(streams.length, 1);
 });
 
@@ -670,12 +847,12 @@ test('JSON fallback explains a style-only rewrite without creating grammar marks
   const text = '我们目前正在检查。';
   const explanation = '“正在”已经表示当前的动作，可以省去“目前”。';
   const feedback = [{ category: 'clarity', explanation }];
-  const { store } = fixture(JSON.stringify({ edits: [], rewrite: '我们正在检查。', feedback }));
+  const { store } = fixture(JSON.stringify({ edits: [], rewrites: [{ original: text, replacement: '我们正在检查。', feedback }] }));
   await store.save(enabled);
   const result = await store.check(store.get().selection, text, signal, 0);
-  assert.ok(result.edits && result.rewrite);
+  assert.ok(result.edits && result.rewrites);
   assert.deepEqual(result.edits, []);
-  assert.deepEqual(rewriteFeedback(result.rewrite, result.edits), [{ category: 'clarity', notes: [explanation] }]);
+  assert.deepEqual(rewriteFeedback(result.rewrites[0], result.edits), [{ category: 'clarity', notes: [explanation] }]);
   assert.equal(iconStatus(false, {}, { edits: result.edits, message: 'clean' }).state, 'passed');
 });
 
@@ -683,12 +860,12 @@ test('bad commentary never creates a mark or suppresses a valid edit or rewrite'
   const rewrite = "He doesn't know how to fix this issue.";
   const check = async (explanation: unknown, feedback: unknown) => {
     const edits = [{ ...changes[0], explanation }, changes[1]];
-    const args = JSON.stringify({ edits, rewrite, feedback });
+    const args = JSON.stringify({ edits, rewrites: [{ original: sample, replacement: rewrite, feedback }] });
     const result = await checkText(scripted(report(args), finish), selection, sample, signal, 0);
-    assert.ok(result.edits && result.rewrite);
-    assert.equal(result.rewrite.replacement, rewrite);
+    assert.ok(result.edits && result.rewrites);
+    assert.equal(result.rewrites[0].replacement, rewrite);
     assert.deepEqual(result.edits, parseEdits(sample, output));
-    return rewriteFeedback(result.rewrite, result.edits);
+    return rewriteFeedback(result.rewrites[0], result.edits);
   };
   for (const note of [42, {}, null, ' ', 'a'.repeat(221), 'bad\nline', 'bad\ufffc', 'bad\u202e', 'bad\ud800']) {
     assert.deepEqual(await check(note, [{ category: 'clarity', explanation: note }]), []);
@@ -783,16 +960,16 @@ test('one report supplies both edits and rewrite even with previews hidden; the 
     yield { type: 'text-delta', index: 0, text: '[]' };
     yield { type: 'block-start', index: 1, blockType: 'tool-call' };
     yield { type: 'tool-call-delta', index: 1, id: 'call', name: reportName, argumentsDelta: '{"edits":[' };
-    yield report(JSON.stringify({ edits: changes, rewrite }));
+    yield report(JSON.stringify({ edits: changes, rewrites: [{ original: sample, replacement: rewrite }] }));
     yield finish;
   };
   await store.save(enabled);
   const result = await store.check(store.get().selection, sample, signal, sample.length);
   assert.equal(streams.length, 1);
-  assert.deepEqual(streams[0].tools?.[0].parameters.required, ['edits', 'rewrite', 'feedback']);
+  assert.deepEqual(streams[0].tools?.[0].parameters.required, ['edits', 'rewrites']);
   assert.ok(result.edits);
   assert.deepEqual(result.edits, parseEdits(sample, output));
-  assert.equal(result.rewrite?.replacement, rewrite);
+  assert.equal(result.rewrites?.[0].replacement, rewrite);
 });
 
 test('tool deltas preserve exact repeated-word context and a null rewrite', async () => {
@@ -803,7 +980,7 @@ test('tool deltas preserve exact repeated-word context and a null rewrite', asyn
     { type: 'tool-call-delta', index: 0, id: 'one', argumentsDelta: args.slice(8) }, finish);
   const result = await checkText(llm, selection, text, signal, text.length);
   assert.equal(result.edits?.[0].start, text.lastIndexOf("don't"));
-  assert.ok(!('rewrite' in result));
+  assert.ok(!('rewrites' in result));
 });
 
 test('an untargeted rewrite is never applied and does not erase valid word corrections', async () => {
@@ -846,7 +1023,7 @@ test('explicit tool rejection switches just that route to JSON on the next check
   assert.equal((await store.check(store.get().selection, sample + ' ', signal)).edits?.length, 2);
   assert.ok(!('tools' in streams[1]));
   assert.equal(streams[1].system, streams[0].system);
-  assert.equal(streams[1].messages[0].content[0].text, JSON.stringify({ draft: sample + ' ', sentence: null }));
+  assert.equal(streams[1].messages[0].content[0].text, JSON.stringify({ draft: sample + ' ' }));
   models.push({ id: 'other', name: 'Other', inputModalities: ['text'] });
   await store.save({ ...enabled, model: 'other' });
   await store.check(store.get().selection, sample, signal);

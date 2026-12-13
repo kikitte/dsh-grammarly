@@ -1,8 +1,8 @@
 import type { ButtonHTMLAttributes, ChangeEvent, MouseEventHandler, ReactNode, RefAttributes, RefObject } from 'react';
 import { effortLabel, type Translate } from './locale.ts';
-import { delayMs, type CheckUsage, type Edit, type Model, type ModelId, type Replacement } from '../protocol.ts';
+import { delayMs, type CheckUsage, type Edit, type Model, type ModelId } from '../protocol.ts';
 import { suggestionContext } from './editor.ts';
-import { rewriteParts, type rewriteFeedback } from './rewrite.ts';
+import { rewriteParts, type Preview } from './rewrite.ts';
 import { usageRows } from './usage.ts';
 import type { SettingsState, SettingsStore } from './settings.ts';
 import { createPrimitives, primitiveCss } from './primitives.generated.tsx';
@@ -71,6 +71,11 @@ export const css = primitiveCss + `
 }
 .dg-rewrite.dg-ui-button:active:not(:disabled){background:var(--dsw-alias-interactive-bg-active)}
 .dg-rewrite-actions{display:flex;align-items:center;justify-content:flex-end;flex-wrap:wrap;gap:4px;padding:2px 10px 8px}
+.dg-rewrite-nav,.dg-rewrite-decisions{display:flex;align-items:center;gap:4px;flex-wrap:wrap}
+.dg-rewrite-decisions{justify-content:flex-end}
+.dg-rewrite-nav{margin-inline-end:auto;color:var(--dsw-alias-label-secondary);font-size:14px;line-height:20px;font-variant-numeric:tabular-nums}
+.dg-occurrence{margin-inline:6px}
+.dg-rewrite-status{position:absolute;width:1px;height:1px;overflow:hidden;clip-path:inset(50%);white-space:nowrap}
 .dg-feedback{max-height:min(180px,22dvh);overflow:auto;overscroll-behavior:contain;margin:0 16px 6px;
   padding-block:6px;border-top:1px solid var(--dsw-alias-border-l1);font-size:16px;line-height:24px;user-select:text}
 .dg-feedback-group+.dg-feedback-group,.dg-feedback-group div+div{margin-top:4px}
@@ -222,25 +227,44 @@ export function components(React: typeof import('react')) {
           'aria-label': `${t('accept')}: ${edit.original} → ${edit.replacement || t('remove')}` })));
   }
 
-  function RewriteBanner({ edit, groups, decide, t }: {
-    edit: Replacement; groups: ReturnType<typeof rewriteFeedback>; decide(apply: boolean): void; t: Translate;
-  }) {
+  function RewriteBanner({ edit, groups, occurrence, selected, count, decide, t }: Preview & { t: Translate }) {
     const parts = React.useMemo(() => rewriteParts(edit), [edit]);
-    const apply = () => decide(true);
+    const preview = useRef<HTMLButtonElement>(null), refocus = useRef(false);
+    const apply: MouseEventHandler<HTMLButtonElement> = event => {
+      refocus.current = event.detail === 0 && count > 1;
+      decide('accept');
+    };
+    useLayoutEffect(() => {
+      if (refocus.current) preview.current?.focus({ preventScroll: true });
+      refocus.current = false;
+    }, [edit]);
+    const target = occurrence && `${t('occurrence')} ${occurrence}`;
+    const label = (action: string) => target ? `${action} — ${target}` : action;
+    const multiple = count > 1;
+    const progress = `${selected + 1}/${count}`;
     return h('div', { className: 'dg-rewrite-row' },
       h('div', { className: 'dg-rewrite-card' },
-        button(`${t('applyRewrite')}: ${edit.replacement}`, apply,
-          h('span', { className: 'dg-sentence', dir: 'auto' },
+        h('span', { className: 'dg-rewrite-status', role: 'status', 'aria-atomic': true },
+          `${t('rewrite')} ${progress}: ${edit.replacement}`),
+        button(`${label(t('applyRewrite'))}: ${edit.replacement}`, apply,
+          h('span', { key: edit.start, className: 'dg-sentence', dir: 'auto' },
             parts.map(({ text, changed }, i) => changed ? h('strong', { key: i }, text) : text)),
-          { className: 'dg-rewrite', title: t('applyRewrite') }),
-        groups.length > 0 && h('div', { className: 'dg-feedback', tabIndex: 0,
+          { ref: preview, className: 'dg-rewrite', title: label(t('applyRewrite')) }),
+        groups.length > 0 && h('div', { key: edit.start, className: 'dg-feedback', tabIndex: 0,
           role: 'region', 'aria-label': t('whyRewrite') },
           groups.map(({ category, notes }) => h('div', { key: category, className: `dg-feedback-group dg-feedback-${category}` },
             h('span', { className: 'dg-feedback-label' }, t(category)), h('bdi', null, notes[0]),
             notes.slice(1).map(note => h('div', { key: note, dir: 'auto' }, note))))),
         h('div', { className: 'dg-rewrite-actions' },
-          button(t('dismiss'), () => decide(false)),
-          button(t('accept'), apply, undefined, { variant: 'primary' }))));
+          (multiple || target) && h('div', { className: 'dg-rewrite-nav' },
+            multiple && button(t('previous'), () => decide('previous')),
+            multiple && h('span', null, progress),
+            multiple && button(t('next'), () => decide('next')),
+            target && h('span', { className: 'dg-occurrence' }, target)),
+          h('div', { className: 'dg-rewrite-decisions' },
+            multiple && button(`${t('acceptRewrites')} (${count})`, () => decide('all'), t('acceptAll')),
+            button(t('dismiss'), () => decide('dismiss')),
+            button(label(t('accept')), apply, t('accept'), { variant: 'primary' })))));
   }
 
   function SettingsPopup({ tools, trigger, close, keyboard, review, ...settings }: Omit<PopupProps, 'anchor' | 'children'> & SettingsProps & {

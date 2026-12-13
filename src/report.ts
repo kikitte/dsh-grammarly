@@ -4,6 +4,7 @@ import type { CheckUsage } from './protocol.ts';
 // A declaration for this one stream, not a registered DSH tool. Its arguments
 // are the result; no tool is executed and no tool response goes to the model.
 export const reportName = 'report_grammar_result';
+export const maxRewrites = 20;
 const explanation = { type: 'string', minLength: 1, maxLength: 220, description: 'One short sentence in the affected prose’s language.' };
 const editProperties = {
   original: { type: 'string', minLength: 1, maxLength: 180 },
@@ -19,15 +20,21 @@ export function reportTool(): ToolSchema {
     name: reportName,
     description: 'Report the complete proofreading result once. Use an empty edits array for a correct draft.',
     parameters: {
-      type: 'object', additionalProperties: false, required: ['edits', 'rewrite', 'feedback'],
+      type: 'object', additionalProperties: false, required: ['edits', 'rewrites'],
       properties: {
         edits: { type: 'array', maxItems: 20, items: {
           type: 'object', additionalProperties: false, required: ['original', 'replacement', 'reason', 'explanation'], properties: editProperties,
         } },
-        rewrite: { anyOf: [{ type: 'string', maxLength: 800 }, { type: 'null' }] },
-        feedback: { type: 'array', maxItems: 2, description: 'Only explain style changes in the rewrite, once per category.', items: {
-          type: 'object', additionalProperties: false, required: ['category', 'explanation'],
-          properties: { category: { type: 'string', enum: ['clarity', 'delivery'] }, explanation },
+        rewrites: { type: 'array', maxItems: maxRewrites, description: 'Improved sentences throughout the draft, in reading order.', items: {
+          type: 'object', additionalProperties: false, required: ['original', 'replacement', 'feedback'],
+          properties: {
+            original: { type: 'string', minLength: 1, maxLength: 600, description: 'Exact full sentence without surrounding whitespace.' },
+            replacement: { type: 'string', minLength: 1, maxLength: 800 },
+            feedback: { type: 'array', maxItems: 2, description: 'Only explain style changes in this sentence, once per category.', items: {
+              type: 'object', additionalProperties: false, required: ['category', 'explanation'],
+              properties: { category: { type: 'string', enum: ['clarity', 'delivery'] }, explanation },
+            } },
+          },
         } },
       },
     },
@@ -38,9 +45,14 @@ export function reportTool(): ToolSchema {
 // Keep accepting older reports. Optional commentary is filtered separately so
 // an unusable explanation never invalidates a good correction.
 export function validateReport(value: unknown) {
-  if (!value || typeof value !== 'object' || !('edits' in value) || !Array.isArray(value.edits) || value.edits.length > 20 ||
-      !('rewrite' in value) || Object.keys(value).some(k => k !== 'edits' && k !== 'rewrite' && k !== 'feedback')) throw Error('report');
-  if (value.rewrite !== null && (typeof value.rewrite !== 'string' || value.rewrite.length > 800)) throw Error('rewrite');
+  if (!value || typeof value !== 'object' || !('edits' in value) || !Array.isArray(value.edits) || value.edits.length > 20) throw Error('report');
+  if ('rewrites' in value) {
+    if (!Array.isArray(value.rewrites) || value.rewrites.length > maxRewrites ||
+        Object.keys(value).some(k => k !== 'edits' && k !== 'rewrites')) throw Error('rewrites');
+  } else {
+    if (!('rewrite' in value) || Object.keys(value).some(k => k !== 'edits' && k !== 'rewrite' && k !== 'feedback')) throw Error('report');
+    if (value.rewrite !== null && (typeof value.rewrite !== 'string' || value.rewrite.length > 800)) throw Error('rewrite');
+  }
   for (const edit of value.edits as unknown[]) {
     if (!edit || typeof edit !== 'object' || !('original' in edit) || !('replacement' in edit) ||
         Object.entries(edit).some(([k, v]) => !Object.hasOwn(editProperties, k) || (k !== 'explanation' && typeof v !== 'string'))) throw Error('edit');

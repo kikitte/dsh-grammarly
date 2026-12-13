@@ -15,11 +15,33 @@ export function rewriteFeedback(rewrite: Rewrite, edits: Edit[]) {
   return groups;
 }
 
-interface Preview {
+// The preview stays tied to the checked sentence even if the cursor moves.
+export function rewriteOccurrence(text: string, { original, start }: Rewrite) {
+  if (text.indexOf(original) === text.lastIndexOf(original)) return;
+  const sentences = new Intl.Segmenter(undefined, { granularity: 'sentence' });
+  let count = 0, selected = 0;
+  for (const { segment, index } of sentences.segment(text)) {
+    if (segment.trim() !== original) continue;
+    count++;
+    if (index + segment.indexOf(original) === start) selected = count;
+  }
+  if (selected && count > 1) return `${selected}/${count}`;
+}
+
+export type RewriteAction = 'previous' | 'next' | 'accept' | 'dismiss' | 'all';
+
+export function navigate(index: number, count: number, direction: 'previous' | 'next') {
+  return (index + (direction === 'next' ? 1 : -1) + count) % count;
+}
+
+export interface Preview {
   rev: number;
   edit: Rewrite;
+  selected: number;
+  count: number;
+  occurrence?: string;
   groups: ReturnType<typeof rewriteFeedback>;
-  decide(apply: boolean): void;
+  decide(action: RewriteAction): void;
 }
 
 // The composer tools and the full-width dock are separate React slots. Only

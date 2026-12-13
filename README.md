@@ -1,6 +1,6 @@
 # dsh-grammarly
 
-Check grammar, spelling, and punctuation as you type in the DeepSeek Harness (DSH) Web composer. Review individual corrections or apply a suggested rewrite of the sentence at your cursor. The plugin uses a text model you choose in DSH, not the Grammarly service.
+Check grammar, spelling, and punctuation as you type in the DeepSeek Harness (DSH) Web composer. Review individual corrections and sentence rewrites across the whole draft. The plugin uses a text model you choose in DSH, not the Grammarly service.
 
 **Checking is off by default.** Once enabled, it sends your draft to the selected provider after a typing pause, even if you never send the message. The plugin never falls back to the chat model, changes your text without approval, or blocks **Send**.
 
@@ -34,10 +34,12 @@ Settings save automatically across sessions in the current profile. Opening sett
 
 ## Review suggestions
 
-- **Word corrections:** Click a red underline to compare the wording in context and see why the model suggests a correction. **Accept** applies it. **Dismiss** skips it for this check. Closing the popup keeps the suggestion available.
+- **Word corrections:** Click a red underline to compare the wording in context and see why the model suggests a correction. **Accept** applies it. **Dismiss** skips it for this check. If the same error appears in identical paragraphs, you can review each copy separately. Closing the popup keeps the suggestion available.
 - **Keyboard review:** Open **Grammar settings → Review corrections**. Use **Next** to cycle through issues without changing the draft, or **Escape** to return to the blue A. This also works without browser support for underlines.
 - **Sentence rewrites:** A preview above the composer highlights changed words in blue. Explanations appear directly below the rewrite. **Grammar** covers corrections in this sentence. **Clarity** explains wording changes, and **Delivery** describes how the tone might come across. These last two are suggestions, not errors.
-- **Apply or skip a rewrite:** Click the preview text or **Accept** to replace only the sentence at the cursor when the check began. This clears corrections covered by the rewrite and keeps those in other sentences. **Dismiss** hides the rewrite but keeps individual corrections available.
+- **Browse rewrites:** Use **Previous** and **Next** to move through the remaining suggestions in reading order. The counter shows your position, not the total number of sentences in the draft. If a sentence repeats, **Occurrence 2/3** identifies the second of three copies. Moving the cursor does not change the preview.
+- **Apply or skip a rewrite:** Click the preview text or **Accept** to replace just that sentence and clear the corrections it covers. **Dismiss** skips the rewrite but keeps its word corrections. Accepting or dismissing a word correction removes that sentence’s old rewrite, not the others.
+- **Accept all:** When multiple rewrites remain, apply them all, including ones you haven't viewed. This does not apply skipped rewrites or separate word corrections outside those sentences. Each sentence is a separate undo step. If the composer refuses a change, the plugin stops and warns you.
 - **Undo or keep typing:** Use the composer’s normal undo shortcut to revert an accepted edit. Editing the draft yourself clears the old results and starts a new typing pause.
 
 ### Grammar icon
@@ -63,11 +65,11 @@ Open **Grammar settings** after a check to see the last grammar request for this
 
 ## Privacy and limits
 
-- Each check requests corrections, a rewrite of the eligible sentence at the cursor, and brief explanations in the language of the affected text in **one request**, even when **Show rewrites** is off. Hiding a preview does not reduce token use. Showing it again does not make another request.
+- Each check requests corrections, useful sentence rewrites, and brief explanations across all paragraphs in **one request**, even when **Show rewrites** is off. Hiding, browsing, accepting, and dismissing previews do not make additional requests.
 - Ordinary typed or pasted text can include code, URLs, and sensitive information. Provider charges and data policies may apply.
 - The request excludes chat history and attachments. The plugin masks DSH quote blocks, command and reference chips, and recognized text references with placeholders. Listing models does not send draft text.
 - Empty or reference-only drafts are skipped. Drafts are limited to 12,000 UTF-16 code units and 20 word-level corrections per check. The plugin matches quoted text locally and skips ambiguous or overlapping edits.
-- Rewrite candidates must be a single prose sentence of at most 600 UTF-16 code units. The plugin skips masked references, fenced code, and sentences containing backticks or HTTP(S) URLs. A returned rewrite must fit within 800 UTF-16 code units.
+- Up to 20 rewrites are shown per check. Each must match a complete prose sentence of at most 600 UTF-16 code units. The plugin skips masked references, fenced code, and sentences containing backticks or HTTP(S) URLs. A replacement must be one sentence of at most 800 UTF-16 code units.
 
 ## Troubleshooting
 
@@ -77,11 +79,11 @@ Open **Grammar settings** after a check to see the last grammar request for this
 
 ## Development
 
-Each check uses the same system instructions and, where supported, the same `report_grammar_result` tool schema. The user message is JSON with `draft` first and `sentence` last (`null` when no sentence is eligible). This keeps the shared prefix stable for providers that cache prompts, without retaining conversation history. Cache hits depend on the provider.
+Each check uses the same system instructions and, where supported, the same `report_grammar_result` tool schema. The user message contains only `{"draft":"…"}`. The cursor position is not sent to the model. This keeps the shared prefix stable for providers that cache prompts, without retaining conversation history. Cache hits depend on the provider.
 
 For `openai-codex`, grammar checks share a random, grammar-only session ID so Codex can reuse the prompt cache across drafts. The ID lives in memory until the host plugin reloads. It is independent of your chat session and is not sent to other providers. The first check may show no cache hit.
 
-The model reports an `edits` array with per-correction explanations, a `rewrite` string or `null`, and a `feedback` array for clarity and delivery. The client reuses the selected sentence’s correction explanations for the grammar section. The plugin reads the arguments as data; it does not execute a tool or send a follow-up message. It also accepts JSON text from models that ignore the tool. DSH 0.3.0-rc.1 exposes tool schemas but no provider-side strict-mode switch through this API, so the host validates results locally. Missing or unusable explanations do not prevent applying a valid correction.
+The model reports an `edits` array with per-correction explanations and a `rewrites` array with each sentence’s exact `original`, `replacement`, and style `feedback`. The host resolves each quoted sentence locally. The client reuses only the corresponding correction explanations for each grammar section. The plugin reads the arguments as data; it does not execute a tool or send a follow-up message. It also accepts JSON text from models that ignore the tool. DSH 0.3.0-rc.1 exposes tool schemas but no provider-side strict-mode switch through this API, so the host validates results locally. Missing or unusable explanations do not prevent applying a valid correction.
 
 | Source | Responsibility |
 | --- | --- |
