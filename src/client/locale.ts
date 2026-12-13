@@ -7,6 +7,10 @@ export const labels = {
     cacheWrite: 'Cache write', output: 'Output', contextUsed: 'Context used',
     checking: 'Checking grammar…', issues: 'Grammar issues found. Select an underlined word to review.',
     model: 'Grammar model (required)', choose: 'Select a model…',
+    effort: 'Thinking effort', modelDefault: 'Model default', effortUnavailable: 'Unavailable',
+    effortRecovery: 'Choose Model default or another available thinking effort.',
+    effortOff: 'Off', effortMinimal: 'Minimal', effortLow: 'Low', effortMedium: 'Medium',
+    effortHigh: 'High', effortXHigh: 'Extra high', effortMax: 'Maximum',
     automatic: 'Check automatically', delay: 'Typing pause', seconds: 's',
     rewrites: 'Show rewrites', applyRewrite: 'Apply rewrite',
     missing: 'Your saved model is unavailable. Choose another model.',
@@ -28,6 +32,10 @@ export const labels = {
     cacheWrite: '缓存写入', output: '输出', contextUsed: '上下文已用',
     checking: '正在检查语法…', issues: '发现语法问题，点击带下划线的文字查看建议。',
     model: '语法检查模型（必选）', choose: '选择模型…',
+    effort: '思考强度', modelDefault: '模型默认', effortUnavailable: '不可用',
+    effortRecovery: '请选择“模型默认”或其他可用的思考强度。',
+    effortOff: '关闭', effortMinimal: '极低', effortLow: '低', effortMedium: '中',
+    effortHigh: '高', effortXHigh: '极高', effortMax: '最高',
     automatic: '自动检查', delay: '停止输入后等待', seconds: '秒', missing: '已保存的模型不可用，请重新选择。',
     rewrites: '显示改写建议', applyRewrite: '应用改写',
     noModels: '没有可用的文本模型。请先在 DSH 中配置服务商，再重新打开此弹窗。',
@@ -43,3 +51,12 @@ export const labels = {
 
 export type Label = keyof typeof labels.en;
 export type Translate = (key: Label) => string;
+
+const effortLabels = new Map<string, Label>([
+  ['off', 'effortOff'], ['none', 'effortOff'], ['minimal', 'effortMinimal'], ['low', 'effortLow'],
+  ['medium', 'effortMedium'], ['high', 'effortHigh'], ['xhigh', 'effortXHigh'], ['max', 'effortMax'],
+]);
+export function effortLabel(t: Translate, effort: { id: string; name: string }) {
+  const key = effortLabels.get(effort.id);
+  return key ? t(key) : effort.name || effort.id;
+}

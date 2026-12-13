@@ -8,7 +8,7 @@ import { checkKey, settingsStore } from '../src/client/settings.ts';
 import { iconStatus, reviewResult } from '../src/client/status.ts';
 import { usageRows } from '../src/client/usage.ts';
 import { rewriteParts, rewritePreviews } from '../src/client/rewrite.ts';
-import { labels } from '../src/client/locale.ts';
+import { effortLabel, labels } from '../src/client/locale.ts';
 import type { Chunk, Handler, Llm, StreamOptions } from '../src/host.ts';
 import type { Method, Reply, Requests, Responses } from '../src/protocol.ts';
 import type { Leaf } from '../src/client/web.ts';
@@ -16,7 +16,7 @@ import type { Leaf } from '../src/client/web.ts';
 const sample = "He don't know how to fixing this issue.";
 const changes = [{ original: "don't", replacement: "doesn't" }, { original: 'fixing', replacement: 'fix' }];
 const output = JSON.stringify(changes);
-const selection = { provider: 'test', model: 'proofreader', automatic: false, rewrites: false, delayMs: 3000 };
+const selection = { provider: 'test', model: 'proofreader', reasoningEffort: '', automatic: false, rewrites: false, delayMs: 3000 };
 const enabled = { ...selection, automatic: true } as const;
 const request = { ...enabled, text: sample };
 const signal = new AbortController().signal;
@@ -169,7 +169,7 @@ test('projection masks chip and reference contents while preserving detect offse
 // Never contact a provider, a live conversation or the user's profile.
 function fixture(response = output, provider = 'test') {
   let handler: Handler;
-  const config = { provider: '', model: '', automatic: false, rewrites: true, delayMs: 3000, unrelated: 'preserved' };
+  const config = { provider: '', model: '', reasoningEffort: '', automatic: false, rewrites: true, delayMs: 3000, unrelated: 'preserved' };
   const streams: StreamOptions[] = [], requests: Method[] = [], dispose: (() => void)[] = [];
   const models = [{ id: 'proofreader', name: 'Proofreader', inputModalities: ['text'] },
     { id: 'vision-only', name: 'Not text', inputModalities: ['image'] }];
@@ -187,7 +187,7 @@ function fixture(response = output, provider = 'test') {
   const effect = (fn: () => () => void) => dispose.push(fn());
   apply({ llm, effect, connection: { rpc: { handle(_channel, fn) { handler = fn; } } }, fiber: { entry: {} },
     get: () => ({ async edit(_entry, change) { Object.assign(config, change(config)); } }),
-  }, { provider: { get: () => config.provider }, model: { get: () => config.model },
+  }, { provider: { get: () => config.provider }, model: { get: () => config.model }, reasoningEffort: { get: () => config.reasoningEffort },
     automatic: { get: () => config.automatic }, rewrites: { get: () => config.rewrites }, delayMs: { get: () => config.delayMs } });
   function invoke<M extends Method>(method: M, data: Requests[M], kind = 'owner', abort = signal) {
     // The real transport decodes the reply according to the requested method.
@@ -205,6 +205,94 @@ function fixture(response = output, provider = 'test') {
   const raw = (method: string, data: unknown) => handler(method, data, signal, { principal: { kind: 'owner' } });
   return { config, streams, models, requests, invoke, raw, checkError, store, llm, dispose };
 }
+
+const reasoning = { efforts: [{ id: 'off', name: 'Off' }, { id: 'high', name: 'High' },
+  { id: 'custom', name: 'Custom effort' }], defaultEffort: 'high' };
+
+test('effort follows the selected model and is sent as a call option, never prompt text', async () => {
+  const { llm, store, streams, config, models } = fixture();
+  const resolved: string[] = [];
+  models.push({ id: 'basic', name: 'Basic', inputModalities: ['text'] });
+  llm.resolveModelInfo = async (provider, model) => {
+    resolved.push(`${provider}/${model}`);
+    return model === enabled.model ? { reasoning } : {};
+  };
+  const prepared: (string | undefined)[] = [];
+  llm.prepareCall = async options => {
+    prepared.push(options.reasoningEffort);
+    return { config: options, stream: llm.stream };
+  };
+  assert.equal(Config({}).reasoningEffort.get(), '');
+  await store.refresh();
+  assert.deepEqual(resolved, []);
+  store.update({ model: store.get().models[0], automatic: true });
+  await store.pendingSave();
+  assert.deepEqual(resolved, ['test/proofreader']);
+  assert.deepEqual(store.get().reasoning, reasoning);
+  const initial = store.get().selection;
+  await store.check(initial, sample, signal);
+  store.update({ reasoningEffort: 'off' });
+  store.update({ delayMs: 1000 });
+  await store.pendingSave();
+  await store.refresh();
+  assert.equal(config.reasoningEffort, 'off');
+  assert.equal(store.get().selection?.reasoningEffort, 'off');
+  assert.notEqual(checkKey(initial), checkKey(store.get().selection));
+  assert.equal((await store.check(initial, sample, signal)).error, 'configure');
+  await store.check(store.get().selection, sample, signal);
+  assert.equal(streams[1].reasoningEffort, 'off');
+  assert.equal(streams[1].system, streams[0].system);
+  assert.deepEqual(streams[1].messages, streams[0].messages);
+  store.update({ reasoningEffort: '' });
+  await store.pendingSave();
+  await store.check(store.get().selection, sample, signal);
+  assert.deepEqual(prepared, [undefined, 'off', undefined]);
+  assert.ok(!('reasoningEffort' in streams[2]));
+  store.update({ reasoningEffort: 'custom' });
+  await store.pendingSave();
+  store.update({ model: store.get().models[1] });
+  assert.equal(store.get().reasoning, undefined);
+  await store.pendingSave();
+  assert.equal(config.model, 'basic');
+  assert.equal(config.reasoningEffort, '');
+  assert.equal(store.get().reasoning, undefined);
+  assert.equal(streams.length, 3);
+});
+
+test('effort validation rejects forged and stale choices and still lets the user disable checks', async () => {
+  const { llm, store, streams, raw, checkError, config } = fixture();
+  llm.resolveModelInfo = async () => ({ reasoning });
+  await store.save({ ...enabled, reasoningEffort: 'custom' });
+  for (const reasoningEffort of [true, null, 42, 'unsupported']) {
+    assert.deepEqual(await raw('save', { ...enabled, reasoningEffort }), { ok: true, value: { error: 'saveFailed' } });
+  }
+  assert.equal(await checkError({ ...request, reasoningEffort: 'off' }), 'configure');
+  assert.equal(config.reasoningEffort, 'custom');
+  await store.check(store.get().selection, sample, signal);
+  assert.equal(streams[0].reasoningEffort, 'custom');
+  llm.prepareCall = async options => {
+    config.reasoningEffort = 'high';
+    return { config: options, stream: llm.stream };
+  };
+  assert.equal((await store.check(store.get().selection, sample, signal)).error, 'configure');
+  delete llm.prepareCall;
+  llm.resolveModelInfo = async () => { throw Error('unavailable'); };
+  await store.refresh();
+  assert.equal(store.get().reasoning, undefined);
+  assert.equal((await store.check(store.get().selection, sample, signal)).error, 'configure');
+  store.update({ automatic: false });
+  await store.pendingSave();
+  assert.equal(config.automatic, false);
+  store.update({ reasoningEffort: '' });
+  await store.pendingSave();
+  assert.equal(config.reasoningEffort, '');
+  assert.equal(streams.length, 1);
+});
+
+test('thinking effort labels localize known choices without hiding custom levels', () => {
+  assert.equal(effortLabel(key => labels.zh[key], reasoning.efforts[0]), '关闭');
+  assert.equal(effortLabel(key => labels.en[key], reasoning.efforts[2]), 'Custom effort');
+});
 
 test('rewrite visibility persists without changing the check, its result or its cache prefix', async () => {
   assert.equal(Config({}).rewrites.get(), true);

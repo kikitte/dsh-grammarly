@@ -42,6 +42,8 @@ window.__ModuleLoader__.load({
             return { controlMounted: mounted.has(sessionId), editor: !!root?.isConnected,
               rewriteDockMounted: docks.has(sessionId), supportsRewrites: typeof state.selection?.rewrites === 'boolean',
               rewritesEnabled: !!state.selection?.rewrites,
+              effortSettingLoaded: typeof state.selection?.reasoningEffort === 'string',
+              supportsThinkingEffort: !!state.reasoning?.efforts.length,
               highlights: !!root?.ownerDocument.defaultView?.CSS?.highlights,
               loading: !!state.loading, settingsLoaded: !state.loading && !state.error, modelsAvailable: !!state.models.length,
               supportsSaveStatus: typeof state.canSave === 'boolean', canSave: !!state.canSave,

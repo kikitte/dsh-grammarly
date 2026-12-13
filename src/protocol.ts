@@ -6,11 +6,17 @@ export function validDelay(value: unknown): value is number {
 
 export interface ModelId { provider: string; model: string }
 export interface Model extends ModelId { name: string }
-export interface Selection extends ModelId { automatic: boolean; rewrites: boolean }
+export interface Reasoning {
+  efforts: readonly { id: string; name: string }[];
+  defaultEffort?: string;
+}
+// Empty string follows the model default; an explicit "off" is a distinct choice.
+export interface Selection extends ModelId { automatic: boolean; rewrites: boolean; reasoningEffort: string }
 export interface Preferences extends Selection { delayMs: number }
 export interface Catalog {
   models: Model[];
   selection: Selection | null;
+  reasoning?: Reasoning;
   delayMs: number;
   canSave: boolean;
   unavailable: boolean;
@@ -40,11 +46,11 @@ export type CheckResult = { usage?: CheckUsage } & (
 export interface Requests {
   settings: Record<string, never>;
   save: Preferences;
-  check: ModelId & { automatic: true; text: string; caret?: number };
+  check: ModelId & { automatic: true; text: string; caret?: number; reasoningEffort?: string };
 }
 export interface Responses {
   settings: Catalog | { error: 'failed' };
-  save: { selection: Selection; delayMs: number } | { error: 'saveFailed' };
+  save: { selection: Selection; delayMs: number; reasoning?: Reasoning } | { error: 'saveFailed' };
   check: CheckResult;
 }
 export type Method = keyof Requests;

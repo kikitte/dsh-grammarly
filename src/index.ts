@@ -9,6 +9,7 @@ export const inject = ['connection', 'llm', 'webServer'];
 export const Config = z.object({
   provider: z.string().default('').volatile(),
   model: z.string().default('').volatile(),
+  reasoningEffort: z.string().default('').volatile(),
   automatic: z.boolean().default(false).volatile(),
   rewrites: z.boolean().default(true).volatile(),
   delayMs: z.union([
@@ -40,6 +41,17 @@ async function available(llm: Llm, selection: ModelId) {
   return llm.listProviders().some(p => p.id === selection.provider) &&
     (await textModels(llm, selection.provider)).some(m => same(m, selection));
 }
+
+// Resolve capabilities only for the selected route, never for every catalog entry.
+async function reasoningFor(llm: Llm, { provider, model }: ModelId, signal: AbortSignal) {
+  try {
+    return (await llm.resolveModelInfo?.(provider, model, signal))?.reasoning;
+  } catch {
+    signal.throwIfAborted();
+    // A missing capability lookup must not prevent using provider defaults.
+    return undefined;
+  }
+}
 const ok = <T extends Responses[Method]>(value: T): Reply<T> => ({ ok: true, value });
 
 export function apply(ctx: Host, config: PluginConfig) {
@@ -47,7 +59,7 @@ export function apply(ctx: Host, config: PluginConfig) {
   const checkState = createCheckState();
   ctx.effect(() => () => lifetime.abort());
   const current = () => ({ provider: config.provider.get(), model: config.model.get(),
-    automatic: config.automatic.get(), rewrites: config.rewrites.get() });
+    automatic: config.automatic.get(), rewrites: config.rewrites.get(), reasoningEffort: config.reasoningEffort.get() });
 
   ctx.connection.rpc.handle('/dsh-grammarly', async (method, data, signal, peer) => {
     if (peer.principal.kind !== 'owner') return { ok: false,
@@ -58,8 +70,9 @@ export function apply(ctx: Host, config: PluginConfig) {
         const models = await catalog(ctx.llm);
         const saved = current();
         const known = models.some(m => same(m, saved));
+        const reasoning = known ? await reasoningFor(ctx.llm, saved, signal) : undefined;
         const canSave = !!ctx.fiber.entry && typeof ctx.get('configEditor')?.edit === 'function';
-        return ok<Responses['settings']>({ models, canSave, selection: known ? saved : null,
+        return ok<Responses['settings']>({ models, canSave, reasoning, selection: known ? saved : null,
           delayMs: config.delayMs.get(), unavailable: !!saved.model && !known });
       }
       if (method === 'save') {
@@ -68,28 +81,48 @@ export function apply(ctx: Host, config: PluginConfig) {
         if (!editor || !entry || !isModel(data) || !('automatic' in data) || typeof data.automatic !== 'boolean' ||
             !('rewrites' in data) || typeof data.rewrites !== 'boolean' || !('delayMs' in data) || !validDelay(data.delayMs) ||
             !await available(ctx.llm, data)) return ok({ error: 'saveFailed' });
-        signal.throwIfAborted();
         const { provider, model, automatic, rewrites, delayMs } = data;
-        await editor.edit(entry, old => ({ ...old, provider, model, automatic, rewrites, delayMs }));
-        return ok({ selection: { provider, model, automatic, rewrites }, delayMs });
+        const previous = current();
+        const retained = same(previous, data) ? previous.reasoningEffort : '';
+        const reasoningEffort = 'reasoningEffort' in data ? data.reasoningEffort : retained;
+        const reasoning = await reasoningFor(ctx.llm, data, signal);
+        // Losing a previously supported level must never prevent opting out.
+        const pausing = !automatic && reasoningEffort === retained;
+        if (typeof reasoningEffort !== 'string' || (reasoningEffort && !pausing && !reasoning?.efforts.some(e => e.id === reasoningEffort))) {
+          return ok({ error: 'saveFailed' });
+        }
+        signal.throwIfAborted();
+        const selection = { provider, model, automatic, rewrites, reasoningEffort };
+        await editor.edit(entry, old => ({ ...old, ...selection, delayMs }));
+        return ok({ selection, reasoning, delayMs });
       }
       if (method !== 'check' || !isModel(data) || !('automatic' in data) || data.automatic !== true ||
           !('text' in data) || typeof data.text !== 'string' ||
           !data.text.trim() || data.text.length > 12000) return ok({ error: 'failed' });
 
       // Recheck after awaiting the catalog, in case another tab changed the selection.
-      const allowed = (s: Selection) => s.automatic && same(s, data);
+      const requested = 'reasoningEffort' in data ? data.reasoningEffort : '';
+      const allowed = (s: Selection) => s.automatic && same(s, data) && s.reasoningEffort === requested;
       const saved = current();
       if (!allowed(saved) || !await available(ctx.llm, saved) || !allowed(current())) return ok({ error: 'configure' });
       const guard = AbortSignal.any([signal, lifetime.signal, AbortSignal.timeout(60000)]);
       guard.throwIfAborted();
       // Bind the window size and dispatch to the same model, not the chat route.
-      const call = await ctx.llm.prepareCall?.({ provider: saved.provider, model: saved.model, maxTokens }, guard);
+      const { provider, model, reasoningEffort } = saved;
+      const options = { provider, model, maxTokens, ...(reasoningEffort ? { reasoningEffort } : {}) };
+      // prepareCall validates explicit efforts and resolves any model-owned default.
+      const call = await ctx.llm.prepareCall?.(options, guard);
+      if (!call && reasoningEffort && !(await reasoningFor(ctx.llm, saved, guard))?.efforts.some(e => e.id === reasoningEffort)) {
+        return ok({ error: 'configure' });
+      }
       guard.throwIfAborted();
       if (!allowed(current())) return ok({ error: 'configure' });
       const caret = 'caret' in data && typeof data.caret === 'number' ? data.caret : undefined;
-      return ok(await checkText(call ?? { stream: options => ctx.llm.stream(options) }, saved, data.text, guard, caret, checkState));
-    } catch {
+      return ok(await checkText(call ?? { config: options, stream: request => ctx.llm.stream(request) }, saved, data.text, guard, caret, checkState));
+    } catch (error) {
+      if (method === 'check' && error instanceof Error && 'code' in error && error.code === 'UNSUPPORTED_REASONING_EFFORT') {
+        return ok({ error: 'configure' });
+      }
       return ok({ error: method === 'save' ? 'saveFailed' : 'failed' });
     }
   });

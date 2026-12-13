@@ -26,8 +26,9 @@ Installation affects all sessions in that profile. If the bundle is already link
 
 1. Click the **blue A** beside **Send** to open **Grammar settings**.
 2. Select a **Grammar model** below the typing pause slider. If the list is empty, configure a text model in DSH and reopen the popup to refresh the list.
-3. Turn on **Check automatically**. Set **Typing pause** to 1–10 seconds in one-second steps (default: 3 seconds). **Show rewrites** is on by default. Switch it off to hide sentence previews without hiding word corrections.
-4. Close settings with **Escape** or click outside. Type `He don't know how to fixing this issue.` and pause with the composer focused. You might see **don't → doesn't** and **fixing → fix**.
+3. If the model supports **Thinking effort**, choose a level or leave **Model default** selected. This affects grammar checks only. Switching models resets the choice to the new model’s default.
+4. Turn on **Check automatically**. Set **Typing pause** to 1–10 seconds in one-second steps (default: 3 seconds). **Show rewrites** is on by default. Switch it off to hide sentence previews without hiding word corrections.
+5. Close settings with **Escape** or click outside. Type `He don't know how to fixing this issue.` and pause with the composer focused. You might see **don't → doesn't** and **fixing → fix**.
 
 Settings save automatically across sessions in the current profile. Opening settings, restoring a draft, or pressing **Send** does not start a check. There is no manual check button. To pause checks without losing your preferences, turn off **Check automatically**.
 

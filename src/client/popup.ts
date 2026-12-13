@@ -1,5 +1,5 @@
 import type { ButtonHTMLAttributes, ChangeEvent, MouseEventHandler, ReactNode, RefAttributes, RefObject } from 'react';
-import type { Translate } from './locale.ts';
+import { effortLabel, type Translate } from './locale.ts';
 import { delayMs, type CheckUsage, type Edit, type Model, type ModelId, type Replacement } from '../protocol.ts';
 import { suggestionContext } from './editor.ts';
 import { rewriteParts } from './rewrite.ts';
@@ -111,7 +111,7 @@ body[data-ds-dark-theme] .dg-card.dg-suggestions-popup{
 @media (hover:hover){.dg-decisions .dg-ui-primary:hover:not(:disabled){background:color-mix(in srgb,var(--dg-accept) 85%,var(--dsw-alias-label-primary))}}
 .dg-decisions .dg-ui-primary:active:not(:disabled){background:color-mix(in srgb,var(--dg-accept) 72%,var(--dsw-alias-label-primary))}
 .dg-card .dg-row{display:flex;align-items:center;justify-content:space-between;gap:6px;min-height:34px;flex-wrap:wrap}
-.dg-card.dg-settings-popup{width:min(312px,calc(100vw - 24px));max-height:min(440px,calc(100dvh - 24px))}
+.dg-card.dg-settings-popup{width:min(312px,calc(100vw - 24px));max-height:min(510px,calc(100dvh - 24px))}
 .dg-card .dg-settings{display:grid;grid-template-columns:minmax(0,1fr);gap:8px;padding:8px}
 .dg-card .dg-usage{border-top:1px solid var(--dg-edge);padding-top:8px;color:var(--dsw-alias-label-secondary)}
 .dg-card .dg-usage-title{font-weight:500;color:var(--dsw-alias-label-primary);margin-bottom:4px}
@@ -232,6 +232,11 @@ export function components(React: typeof import('react')) {
     const modelLabel = (m: Model) => `${m.name || m.model} · ${m.provider}${m.name && m.name !== m.model ? ` (${m.model})` : ''}`;
     const automatic = selection?.automatic ?? false;
     const duration = `${pause / 1000} ${t('seconds')}`;
+    const effort = selection?.reasoningEffort ?? '';
+    const efforts = state.reasoning?.efforts ?? [];
+    const missingEffort = !!effort && !efforts.some(e => e.id === effort);
+    const defaultEffort = efforts.find(e => e.id === state.reasoning?.defaultEffort);
+    const defaultLabel = defaultEffort ? `${t('modelDefault')} (${effortLabel(t, defaultEffort)})` : t('modelDefault');
     return h(React.Fragment, null,
       state.loading && h('progress', { 'aria-label': t('loading') }),
       state.error ? h('div', { role: 'alert' }, t('loadFailed')) :
@@ -256,7 +261,14 @@ export function components(React: typeof import('react')) {
               if (model) store.update({ model });
             } },
             h('option', { value: '', disabled: true }, t('choose')),
-            models.map(m => h('option', { key: key(m), value: key(m) }, modelLabel(m)))))),
+            models.map(m => h('option', { key: key(m), value: key(m) }, modelLabel(m))))),
+          selected && (efforts.length > 0 || !!effort) && h('label', null, t('effort'),
+            h('select', { value: effort, disabled,
+              onChange: (e: ChangeEvent<HTMLSelectElement>) => store.update({ reasoningEffort: e.currentTarget.value }) },
+              h('option', { value: '' }, defaultLabel),
+              missingEffort && h('option', { value: effort, disabled: true }, `${t('effortUnavailable')} (${effort})`),
+              efforts.map(e => h('option', { key: e.id, value: e.id }, effortLabel(t, e))))),
+          missingEffort && h('div', { role: 'alert', className: 'dg-error' }, t('effortRecovery'))),
       (state.saveFailed || state.canSave === false) && h('div', { role: 'alert', className: 'dg-error' },
         t(state.saveFailed ? 'saveFailed' : 'readOnly')),
       selected && h('section', { className: 'dg-usage', 'aria-live': 'polite' },

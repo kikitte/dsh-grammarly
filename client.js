@@ -139,6 +139,17 @@
       issues: "Grammar issues found. Select an underlined word to review.",
       model: "Grammar model (required)",
       choose: "Select a model\u2026",
+      effort: "Thinking effort",
+      modelDefault: "Model default",
+      effortUnavailable: "Unavailable",
+      effortRecovery: "Choose Model default or another available thinking effort.",
+      effortOff: "Off",
+      effortMinimal: "Minimal",
+      effortLow: "Low",
+      effortMedium: "Medium",
+      effortHigh: "High",
+      effortXHigh: "Extra high",
+      effortMax: "Maximum",
       automatic: "Check automatically",
       delay: "Typing pause",
       seconds: "s",
@@ -178,6 +189,17 @@
       issues: "\u53D1\u73B0\u8BED\u6CD5\u95EE\u9898\uFF0C\u70B9\u51FB\u5E26\u4E0B\u5212\u7EBF\u7684\u6587\u5B57\u67E5\u770B\u5EFA\u8BAE\u3002",
       model: "\u8BED\u6CD5\u68C0\u67E5\u6A21\u578B\uFF08\u5FC5\u9009\uFF09",
       choose: "\u9009\u62E9\u6A21\u578B\u2026",
+      effort: "\u601D\u8003\u5F3A\u5EA6",
+      modelDefault: "\u6A21\u578B\u9ED8\u8BA4",
+      effortUnavailable: "\u4E0D\u53EF\u7528",
+      effortRecovery: "\u8BF7\u9009\u62E9\u201C\u6A21\u578B\u9ED8\u8BA4\u201D\u6216\u5176\u4ED6\u53EF\u7528\u7684\u601D\u8003\u5F3A\u5EA6\u3002",
+      effortOff: "\u5173\u95ED",
+      effortMinimal: "\u6781\u4F4E",
+      effortLow: "\u4F4E",
+      effortMedium: "\u4E2D",
+      effortHigh: "\u9AD8",
+      effortXHigh: "\u6781\u9AD8",
+      effortMax: "\u6700\u9AD8",
       automatic: "\u81EA\u52A8\u68C0\u67E5",
       delay: "\u505C\u6B62\u8F93\u5165\u540E\u7B49\u5F85",
       seconds: "\u79D2",
@@ -202,6 +224,20 @@
       dismiss: "\u5FFD\u7565"
     }
   };
+  var effortLabels = /* @__PURE__ */ new Map([
+    ["off", "effortOff"],
+    ["none", "effortOff"],
+    ["minimal", "effortMinimal"],
+    ["low", "effortLow"],
+    ["medium", "effortMedium"],
+    ["high", "effortHigh"],
+    ["xhigh", "effortXHigh"],
+    ["max", "effortMax"]
+  ]);
+  function effortLabel(t, effort) {
+    const key = effortLabels.get(effort.id);
+    return key ? t(key) : effort.name || effort.id;
+  }
 
   // src/protocol.ts
   var delayMs = { min: 1e3, max: 1e4, step: 1e3, default: 3e3 };
@@ -461,7 +497,7 @@ body[data-ds-dark-theme] .dg-card.dg-suggestions-popup{
 @media (hover:hover){.dg-decisions .dg-ui-primary:hover:not(:disabled){background:color-mix(in srgb,var(--dg-accept) 85%,var(--dsw-alias-label-primary))}}
 .dg-decisions .dg-ui-primary:active:not(:disabled){background:color-mix(in srgb,var(--dg-accept) 72%,var(--dsw-alias-label-primary))}
 .dg-card .dg-row{display:flex;align-items:center;justify-content:space-between;gap:6px;min-height:34px;flex-wrap:wrap}
-.dg-card.dg-settings-popup{width:min(312px,calc(100vw - 24px));max-height:min(440px,calc(100dvh - 24px))}
+.dg-card.dg-settings-popup{width:min(312px,calc(100vw - 24px));max-height:min(510px,calc(100dvh - 24px))}
 .dg-card .dg-settings{display:grid;grid-template-columns:minmax(0,1fr);gap:8px;padding:8px}
 .dg-card .dg-usage{border-top:1px solid var(--dg-edge);padding-top:8px;color:var(--dsw-alias-label-secondary)}
 .dg-card .dg-usage-title{font-weight:500;color:var(--dsw-alias-label-primary);margin-bottom:4px}
@@ -631,6 +667,11 @@ body[data-ds-dark-theme] .dg-card.dg-suggestions-popup{
       const modelLabel = (m) => `${m.name || m.model} \xB7 ${m.provider}${m.name && m.name !== m.model ? ` (${m.model})` : ""}`;
       const automatic = selection?.automatic ?? false;
       const duration = `${pause / 1e3} ${t("seconds")}`;
+      const effort = selection?.reasoningEffort ?? "";
+      const efforts = state.reasoning?.efforts ?? [];
+      const missingEffort = !!effort && !efforts.some((e) => e.id === effort);
+      const defaultEffort = efforts.find((e) => e.id === state.reasoning?.defaultEffort);
+      const defaultLabel = defaultEffort ? `${t("modelDefault")} (${effortLabel(t, defaultEffort)})` : t("modelDefault");
       return h(
         React.Fragment,
         null,
@@ -695,7 +736,24 @@ body[data-ds-dark-theme] .dg-card.dg-suggestions-popup{
             },
             h("option", { value: "", disabled: true }, t("choose")),
             models.map((m) => h("option", { key: key(m), value: key(m) }, modelLabel(m)))
-          ))
+          )),
+          selected && (efforts.length > 0 || !!effort) && h(
+            "label",
+            null,
+            t("effort"),
+            h(
+              "select",
+              {
+                value: effort,
+                disabled,
+                onChange: (e) => store.update({ reasoningEffort: e.currentTarget.value })
+              },
+              h("option", { value: "" }, defaultLabel),
+              missingEffort && h("option", { value: effort, disabled: true }, `${t("effortUnavailable")} (${effort})`),
+              efforts.map((e) => h("option", { key: e.id, value: e.id }, effortLabel(t, e)))
+            )
+          ),
+          missingEffort && h("div", { role: "alert", className: "dg-error" }, t("effortRecovery"))
         ),
         (state.saveFailed || state.canSave === false) && h(
           "div",
@@ -720,8 +778,9 @@ body[data-ds-dark-theme] .dg-card.dg-suggestions-popup{
 
   // src/client/settings.ts
   function checkKey(selection) {
-    return selection?.automatic ? JSON.stringify([selection.provider, selection.model]) : null;
+    return selection?.automatic ? JSON.stringify([selection.provider, selection.model, selection.reasoningEffort]) : null;
   }
+  var sameModel = (a, b) => a?.provider === b.provider && a.model === b.model;
   function settingsStore(ctx) {
     const lifetime = new AbortController();
     ctx.effect(() => () => lifetime.abort());
@@ -732,7 +791,7 @@ body[data-ds-dark-theme] .dg-card.dg-suggestions-popup{
     const listeners = /* @__PURE__ */ new Set();
     function publish(value) {
       const a = state.selection, b = value.selection;
-      const unchanged = a && b && a.provider === b.provider && a.model === b.model && a.automatic === b.automatic && a.rewrites === b.rewrites;
+      const unchanged = a && b && sameModel(a, b) && a.reasoningEffort === b.reasoningEffort && a.automatic === b.automatic && a.rewrites === b.rewrites;
       state = {
         ...value,
         selection: unchanged ? a : b,
@@ -766,7 +825,7 @@ body[data-ds-dark-theme] .dg-card.dg-suggestions-popup{
         try {
           const value = await call("save", input);
           if ("error" in value || !value.selection) throw Error("save");
-          confirmed = { models: state.models, canSave: true, selection: value.selection, delayMs: value.delayMs };
+          confirmed = { models: state.models, canSave: true, selection: value.selection, delayMs: value.delayMs, reasoning: value.reasoning };
         } catch (error) {
           if (queued) continue;
           writing = void 0;
@@ -782,10 +841,12 @@ body[data-ds-dark-theme] .dg-card.dg-suggestions-popup{
       const previous = state;
       queued = input;
       const pending = writing ??= Promise.resolve().then(() => persist(previous));
-      const { provider, model, automatic, rewrites, delayMs: delayMs2 } = input;
+      const { provider, model, automatic, rewrites, delayMs: delayMs2, reasoningEffort } = input;
+      const reasoning = sameModel(state.selection, input) ? state.reasoning : void 0;
       publish({
         ...state,
-        selection: { provider, model, automatic, rewrites },
+        selection: { provider, model, automatic, rewrites, reasoningEffort },
+        reasoning,
         delayMs: delayMs2,
         unavailable: false,
         loading: false,
@@ -797,9 +858,11 @@ body[data-ds-dark-theme] .dg-card.dg-suggestions-popup{
     function update(change) {
       const target = change.model ?? state.selection;
       if (!target || state.loading || state.canSave === false) return;
+      const retained = state.selection && sameModel(state.selection, target) ? state.selection.reasoningEffort : "";
       void save({
         provider: target.provider,
         model: target.model,
+        reasoningEffort: change.reasoningEffort ?? retained,
         automatic: change.automatic ?? state.selection?.automatic ?? false,
         rewrites: change.rewrites ?? state.selection?.rewrites ?? true,
         delayMs: change.delayMs ?? state.delayMs
@@ -810,7 +873,8 @@ body[data-ds-dark-theme] .dg-card.dg-suggestions-popup{
       if (state.saving || state.saveFailed || !selection?.automatic || !selection.provider || !selection.model || selection !== state.selection) {
         return { error: "configure" };
       }
-      return call("check", { provider: selection.provider, model: selection.model, text, automatic: true, caret }, signal);
+      const { provider, model, reasoningEffort } = selection;
+      return call("check", { provider, model, reasoningEffort, text, automatic: true, caret }, signal);
     }
     return {
       check,
@@ -881,6 +945,8 @@ body[data-ds-dark-theme] .dg-card.dg-suggestions-popup{
                 rewriteDockMounted: docks.has(sessionId),
                 supportsRewrites: typeof state.selection?.rewrites === "boolean",
                 rewritesEnabled: !!state.selection?.rewrites,
+                effortSettingLoaded: typeof state.selection?.reasoningEffort === "string",
+                supportsThinkingEffort: !!state.reasoning?.efforts.length,
                 highlights: !!root?.ownerDocument.defaultView?.CSS?.highlights,
                 loading: !!state.loading,
                 settingsLoaded: !state.loading && !state.error,

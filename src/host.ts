@@ -1,4 +1,4 @@
-import type { Lifecycle, Method, ModelId, Preferences, Reply, Responses } from './protocol.ts';
+import type { Lifecycle, Method, ModelId, Preferences, Reasoning, Reply, Responses } from './protocol.ts';
 
 // Only the DSH service surface used by this plugin. The host supplies these
 // objects at runtime; no copy of DSH is bundled with the plugin.
@@ -39,6 +39,7 @@ export interface ModelCall {
 export interface Llm extends Pick<ModelCall, 'stream'> {
   listProviders(): { id: string }[];
   listModels(provider: string): Promise<{ id: string; name: string; inputModalities?: string[] }[]>;
+  resolveModelInfo?(provider: string, model: string, signal: AbortSignal): Promise<{ reasoning?: Reasoning }>;
   prepareCall?(config: CallConfig, signal: AbortSignal): Promise<ModelCall>;
 }
 

@@ -276,6 +276,7 @@ var inject = ["connection", "llm", "webServer"];
 var Config = z.object({
   provider: z.string().default("").volatile(),
   model: z.string().default("").volatile(),
+  reasoningEffort: z.string().default("").volatile(),
   automatic: z.boolean().default(false).volatile(),
   rewrites: z.boolean().default(true).volatile(),
   delayMs: z.union([
@@ -302,6 +303,14 @@ var same = (a, b) => a.provider === b.provider && a.model === b.model;
 async function available(llm, selection) {
   return llm.listProviders().some((p) => p.id === selection.provider) && (await textModels(llm, selection.provider)).some((m) => same(m, selection));
 }
+async function reasoningFor(llm, { provider, model }, signal) {
+  try {
+    return (await llm.resolveModelInfo?.(provider, model, signal))?.reasoning;
+  } catch {
+    signal.throwIfAborted();
+    return void 0;
+  }
+}
 var ok = (value) => ({ ok: true, value });
 function apply(ctx, config) {
   const lifetime = new AbortController();
@@ -311,7 +320,8 @@ function apply(ctx, config) {
     provider: config.provider.get(),
     model: config.model.get(),
     automatic: config.automatic.get(),
-    rewrites: config.rewrites.get()
+    rewrites: config.rewrites.get(),
+    reasoningEffort: config.reasoningEffort.get()
   });
   ctx.connection.rpc.handle("/dsh-grammarly", async (method, data, signal, peer) => {
     if (peer.principal.kind !== "owner") return {
@@ -324,10 +334,12 @@ function apply(ctx, config) {
         const models = await catalog(ctx.llm);
         const saved2 = current();
         const known = models.some((m) => same(m, saved2));
+        const reasoning = known ? await reasoningFor(ctx.llm, saved2, signal) : void 0;
         const canSave = !!ctx.fiber.entry && typeof ctx.get("configEditor")?.edit === "function";
         return ok({
           models,
           canSave,
+          reasoning,
           selection: known ? saved2 : null,
           delayMs: config.delayMs.get(),
           unavailable: !!saved2.model && !known
@@ -337,23 +349,41 @@ function apply(ctx, config) {
         const editor = ctx.get("configEditor");
         const entry = ctx.fiber.entry;
         if (!editor || !entry || !isModel(data) || !("automatic" in data) || typeof data.automatic !== "boolean" || !("rewrites" in data) || typeof data.rewrites !== "boolean" || !("delayMs" in data) || !validDelay(data.delayMs) || !await available(ctx.llm, data)) return ok({ error: "saveFailed" });
+        const { provider: provider2, model: model2, automatic, rewrites, delayMs: delayMs2 } = data;
+        const previous = current();
+        const retained = same(previous, data) ? previous.reasoningEffort : "";
+        const reasoningEffort2 = "reasoningEffort" in data ? data.reasoningEffort : retained;
+        const reasoning = await reasoningFor(ctx.llm, data, signal);
+        const pausing = !automatic && reasoningEffort2 === retained;
+        if (typeof reasoningEffort2 !== "string" || reasoningEffort2 && !pausing && !reasoning?.efforts.some((e) => e.id === reasoningEffort2)) {
+          return ok({ error: "saveFailed" });
+        }
         signal.throwIfAborted();
-        const { provider, model, automatic, rewrites, delayMs: delayMs2 } = data;
-        await editor.edit(entry, (old) => ({ ...old, provider, model, automatic, rewrites, delayMs: delayMs2 }));
-        return ok({ selection: { provider, model, automatic, rewrites }, delayMs: delayMs2 });
+        const selection = { provider: provider2, model: model2, automatic, rewrites, reasoningEffort: reasoningEffort2 };
+        await editor.edit(entry, (old) => ({ ...old, ...selection, delayMs: delayMs2 }));
+        return ok({ selection, reasoning, delayMs: delayMs2 });
       }
       if (method !== "check" || !isModel(data) || !("automatic" in data) || data.automatic !== true || !("text" in data) || typeof data.text !== "string" || !data.text.trim() || data.text.length > 12e3) return ok({ error: "failed" });
-      const allowed = (s) => s.automatic && same(s, data);
+      const requested = "reasoningEffort" in data ? data.reasoningEffort : "";
+      const allowed = (s) => s.automatic && same(s, data) && s.reasoningEffort === requested;
       const saved = current();
       if (!allowed(saved) || !await available(ctx.llm, saved) || !allowed(current())) return ok({ error: "configure" });
       const guard = AbortSignal.any([signal, lifetime.signal, AbortSignal.timeout(6e4)]);
       guard.throwIfAborted();
-      const call = await ctx.llm.prepareCall?.({ provider: saved.provider, model: saved.model, maxTokens }, guard);
+      const { provider, model, reasoningEffort } = saved;
+      const options = { provider, model, maxTokens, ...reasoningEffort ? { reasoningEffort } : {} };
+      const call = await ctx.llm.prepareCall?.(options, guard);
+      if (!call && reasoningEffort && !(await reasoningFor(ctx.llm, saved, guard))?.efforts.some((e) => e.id === reasoningEffort)) {
+        return ok({ error: "configure" });
+      }
       guard.throwIfAborted();
       if (!allowed(current())) return ok({ error: "configure" });
       const caret = "caret" in data && typeof data.caret === "number" ? data.caret : void 0;
-      return ok(await checkText(call ?? { stream: (options) => ctx.llm.stream(options) }, saved, data.text, guard, caret, checkState));
-    } catch {
+      return ok(await checkText(call ?? { config: options, stream: (request) => ctx.llm.stream(request) }, saved, data.text, guard, caret, checkState));
+    } catch (error) {
+      if (method === "check" && error instanceof Error && "code" in error && error.code === "UNSUPPORTED_REASONING_EFFORT") {
+        return ok({ error: "configure" });
+      }
       return ok({ error: method === "save" ? "saveFailed" : "failed" });
     }
   });
