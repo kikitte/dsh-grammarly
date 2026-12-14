@@ -13,7 +13,7 @@
   "private": true,
   "type": "module",
   "engines": {
-    "dsh": "0.3.0-rc.1"
+    "dsh": "^0.3.0-rc.2"
   },
   "exports": {
     ".": "./index.js",
@@ -44,7 +44,7 @@
     "@deepseek-ai/schemastery": "3.20.0"
   },
   "devDependencies": {
-    "@deepseek-ai/dsh-client-ui-primitives": "0.3.0-rc.1",
+    "@deepseek-ai/dsh-client-ui-primitives": "0.3.0-rc.2",
     "@types/node": "24.19.5",
     "@types/react": "19.3.3",
     "clsx": "2.1.1",

@@ -6,7 +6,7 @@ Check grammar, spelling, and punctuation as you type in the DeepSeek Harness (DS
 
 ## Install from source
 
-This plugin targets **DSH Web 0.3.0-rc.1**. You need owner access to the DSH profile and a configured text model. Word underlines require a browser with the CSS Custom Highlight API.
+This plugin targets **DSH Web `^0.3.0-rc.2`**. You need owner access to the DSH profile and a configured text model. Word underlines require a browser with the CSS Custom Highlight API.
 
 With Node.js 24 and npm, run these commands from the repository root:
 
@@ -83,7 +83,7 @@ Each check uses the same system instructions and, where supported, the same `rep
 
 For `openai-codex`, grammar checks share a random, grammar-only session ID so Codex can reuse the prompt cache across drafts. The ID lives in memory until the host plugin reloads. It is independent of your chat session and is not sent to other providers. The first check may show no cache hit.
 
-The model reports an `edits` array with per-correction explanations and a `rewrites` array with each sentence’s exact `original`, `replacement`, and style `feedback`. The host resolves each quoted sentence locally. The client reuses only the corresponding correction explanations for each grammar section. The plugin reads the arguments as data; it does not execute a tool or send a follow-up message. It also accepts JSON text from models that ignore the tool. DSH 0.3.0-rc.1 exposes tool schemas but no provider-side strict-mode switch through this API, so the host validates results locally. Missing or unusable explanations do not prevent applying a valid correction.
+The model reports an `edits` array with per-correction explanations and a `rewrites` array with each sentence’s exact `original`, `replacement`, and style `feedback`. The host resolves each quoted sentence locally. The client reuses only the corresponding correction explanations for each grammar section. The plugin reads the arguments as data; it does not execute a tool or send a follow-up message. It also accepts JSON text from models that ignore the tool. The host validates results locally rather than relying on provider-side strict mode. Missing or unusable explanations do not prevent applying a valid correction.
 
 | Source | Responsibility |
 | --- | --- |

@@ -6,7 +6,7 @@ const pkg = new URL(import.meta.resolve('@deepseek-ai/dsh-client-ui-primitives/p
 const read = (path: string) => readFileSync(new URL(path, pkg), 'utf8').trim();
 const source = (name: string) => read(`src/client/${name}`);
 const version = JSON.parse(read('package.json')).version;
-if (version !== '0.3.0-rc.1') throw Error('Review the DSH primitive adapters before upgrading');
+if (version !== '0.3.0-rc.2') throw Error('Review the DSH primitive adapters before upgrading');
 
 // Fail at build time rather than shipping a partial control if upstream changes.
 function part(text: string, from: string, until?: string) {
