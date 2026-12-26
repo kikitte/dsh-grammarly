@@ -6,7 +6,7 @@ Check grammar, spelling, and punctuation as you type in the DeepSeek Harness (DS
 
 ## Install from source
 
-This plugin targets **DSH Web `0.4.0-alpha.1`**. You need owner access to the DSH profile and a configured text model. Word underlines require a browser with the CSS Custom Highlight API.
+This plugin targets **DSH Web `0.4.0-rc.1`**. You need owner access to the DSH profile and a configured text model. Word underlines require a browser with the CSS Custom Highlight API.
 
 With Node.js 24 and npm, run these commands from the repository root:
 
